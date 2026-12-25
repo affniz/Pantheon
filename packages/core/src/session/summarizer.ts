@@ -1,4 +1,4 @@
-import { eq, ne, and, desc, inArray } from "drizzle-orm";
+import { eq, ne, and, or, desc, inArray, isNull } from "drizzle-orm";
 import type { ChatMessage } from "@pantheon/shared";
 import type { Gateway } from "../gateway/gateway.js";
 import type { PantheonDatabase } from "../db/client.js";
@@ -60,7 +60,18 @@ export class SessionSummarizer extends DbStore {
         return row?.summary;
     }
 
-    async getRecentSummaries(limit = 5): Promise<Array<{ sessionId: string; title: string; summary: string; createdAt: string }>> {
+    /**
+     * Restricts a query on `sessions` to those `userId` may recall: their own, and
+     * ownerless ones from before auth was enabled — the same rule as
+     * SessionManager.isAccessibleBy and semantic memory. No user = no restriction.
+     */
+    private visibleTo(userId: string | undefined) {
+        const { sessions } = this.t;
+        return userId ? or(eq(sessions.userId, userId), isNull(sessions.userId)) : undefined;
+    }
+
+    /** @param userId Only summaries of sessions this user may recall. */
+    async getRecentSummaries(limit = 5, userId?: string): Promise<Array<{ sessionId: string; title: string; summary: string; createdAt: string }>> {
         const { sessionSummaries, sessions } = this.t;
         // Join session_summaries with sessions to get title
         const rows = await this.db
@@ -72,6 +83,7 @@ export class SessionSummarizer extends DbStore {
             })
             .from(sessionSummaries)
             .innerJoin(sessions, eq(sessionSummaries.sessionId, sessions.id))
+            .where(this.visibleTo(userId))
             .orderBy(desc(sessionSummaries.createdAt))
             .limit(limit);
 
@@ -93,10 +105,11 @@ export class SessionSummarizer extends DbStore {
      * @param currentSessionId - The current active session (excluded from results)
      * @param options.recentMessageCount - Number of raw messages from the most recent session. Default: 10.
      * @param options.summaryLimit - Max older sessions to summarize. Default: 4.
+     * @param options.userId - Only recall sessions this user may see. Pass it whenever auth is required.
      */
     async getEpisodicMemoryContext(
         currentSessionId: string,
-        options?: { recentMessageCount?: number; summaryLimit?: number }
+        options?: { recentMessageCount?: number; summaryLimit?: number; userId?: string | undefined }
     ): Promise<string> {
         const { sessions, messages } = this.t;
         const recentMessageCount = options?.recentMessageCount ?? 10;
@@ -108,7 +121,7 @@ export class SessionSummarizer extends DbStore {
         const [lastSession] = await this.db
             .select()
             .from(sessions)
-            .where(and(eq(sessions.isArchived, false), ne(sessions.id, currentSessionId)))
+            .where(and(eq(sessions.isArchived, false), ne(sessions.id, currentSessionId), this.visibleTo(options?.userId)))
             .orderBy(desc(sessions.updatedAt))
             .limit(1);
 
@@ -133,7 +146,7 @@ export class SessionSummarizer extends DbStore {
 
         // ── 2. Older session summaries ─────────────────────────────────────────
         // +2: the current session and the "last session" above may both have summaries.
-        const allSummaries = await this.getRecentSummaries(summaryLimit + 2);
+        const allSummaries = await this.getRecentSummaries(summaryLimit + 2, options?.userId);
         const olderSummaries = allSummaries.filter(
             s => s.sessionId !== currentSessionId && s.sessionId !== lastSession?.id,
         );

@@ -179,6 +179,7 @@ chatRouter.post("/", async (c) => {
                 episodicMemory = await summarizer.getEpisodicMemoryContext(effectiveSessionId, {
                     recentMessageCount: 10,
                     summaryLimit: 4,
+                    userId: scopeUserId(c),
                 });
             }
 

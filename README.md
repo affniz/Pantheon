@@ -255,7 +255,7 @@ pantheon auth logout                                        # revokes the token 
 
 **Who gets in.** Sign-up is closed by default: the first person to sign in becomes the **owner**; anyone else is refused unless their (provider-verified) e-mail is in `PANTHEON_ALLOWED_EMAILS` / `auth.allowedEmails`. `*` opens it to anyone with an account at a configured provider.
 
-**What is isolated.** With auth required, each user sees and can continue only their own sessions, their semantic memory, and the live activity of their own sessions. Traces, cost totals, agent records and plugin management are still instance-wide in v0.9 — treat everyone you admit as trusted with those. Per-resource roles are planned for v1.0.
+**What is isolated.** With auth required, each user sees and can continue only their own sessions, their episodic and semantic memory, and the live activity of their own sessions. Traces, cost totals, agent records and plugin management are still instance-wide in v0.9 — treat everyone you admit as trusted with those. Per-resource roles are planned for v1.0.
 
 Details: tokens are stored only as SHA-256 hashes and shown once; the CLI login uses a loopback redirect with a single-use code bound to a PKCE-style verifier, so the token never passes through the browser; OAuth state is signed and tied to the initiating browser; writes and WebSocket connections are checked against the server's origin unless they carry an API token.
 

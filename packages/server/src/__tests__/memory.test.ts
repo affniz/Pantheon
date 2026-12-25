@@ -96,6 +96,38 @@ afterAll(async () => {
     }
 });
 
+describe("episodic memory with authentication on", () => {
+    it("never puts one user's conversation into another user's prompt", async () => {
+        delete process.env["PANTHEON_EMBEDDING_MODEL"];
+        const auth = new core.AuthStore();
+        const tokenFor = async (name: string) => {
+            const user = await auth.upsertUser({ email: `${name}@example.com`, provider: "github", providerUserId: name });
+            return (await auth.createToken(user.id, "test")).token;
+        };
+        const [alice, bob] = [await tokenFor("alice"), await tokenFor("bob")];
+        const ask = async (token: string, prompt: string) =>
+            (await app.request("/api/chat", {
+                method: "POST",
+                headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-forwarded-for": `10.6.0.${n++ % 250}` },
+                body: JSON.stringify({ prompt, noTools: true }),
+            })).text();
+
+        process.env["PANTHEON_AUTH"] = "required";
+        try {
+            await ask(bob, "bob plans the garden layout");
+            await ask(alice, "alice discusses the payroll figures");
+            await ask(bob, "what were we working on?");
+            await ask(alice, "what were we working on?");
+        } finally {
+            process.env["PANTHEON_AUTH"] = "off";
+        }
+        expect(JSON.stringify(streamed[2])).toContain("garden layout");
+        expect(JSON.stringify(streamed[2])).not.toContain("payroll");
+        expect(JSON.stringify(streamed[3])).toContain("payroll");
+        expect(JSON.stringify(streamed[3])).not.toContain("garden layout");
+    });
+});
+
 describe("semantic memory — disabled (default)", () => {
     beforeEach(() => {
         delete process.env["PANTHEON_EMBEDDING_MODEL"];
