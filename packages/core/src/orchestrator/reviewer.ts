@@ -54,13 +54,13 @@ export class ReviewerAgent {
      *   verifies — and attempts fixes — before review). When omitted, the reviewer
      *   runs the checks itself.
      * @param context Extra facts for the reviewer's judgement, e.g. that the project
-     *   was already failing before this run.
+     *   was already failing before this run, or the conversation the request continues.
      */
     async review(
         plan: TaskPlan,
         completedTasks: SubTask[],
         verification?: VerificationResult,
-        context: { baselineFailing?: boolean; fixRounds?: number } = {},
+        context: { baselineFailing?: boolean; fixRounds?: number; conversation?: string } = {},
     ): Promise<ReviewResult> {
         return Tracer.startSpan("reviewer.synthesize", "reviewer", async (span) => {
             const agentId = randomUUID();
@@ -111,6 +111,7 @@ export class ReviewerAgent {
                     : "";
 
                 const userMessage =
+                    (context.conversation ? "Earlier conversation, for context:\n" + context.conversation + "\n\n" : "") +
                     "The user's original request:\n\"" + plan.originalPrompt + "\"\n\n" +
                     "The following sub-tasks were executed:\n" + tasksText +
                     verificationSection +
