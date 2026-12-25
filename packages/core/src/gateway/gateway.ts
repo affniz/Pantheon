@@ -53,6 +53,8 @@ export interface GatewayOptions {
      * trace (if any) is used.
      */
     sessionId?: string;
+    /** Aborting it cancels the model request in flight and refuses further ones. */
+    signal?: AbortSignal;
 }
 
 /** Number of attempts made against a single model before giving up on it. */
@@ -66,12 +68,14 @@ export class Gateway {
     private onModelFallback?: ModelFallbackCallback;
     private retryBaseDelayMs: number;
     private sessionId: string | undefined;
+    private signal: AbortSignal | undefined;
 
     constructor(registry: ModelRegistry, onModelFallback?: ModelFallbackCallback, options: GatewayOptions = {}) {
         this.registry = registry;
         if (onModelFallback !== undefined) this.onModelFallback = onModelFallback;
         this.retryBaseDelayMs = options.retryBaseDelayMs ?? 500;
         this.sessionId = options.sessionId;
+        this.signal = options.signal;
         const { baseUrl, masterKey } = registry.getGatewayConfig();
 
         this.client = new OpenAI({ baseURL: baseUrl, apiKey: masterKey });
@@ -170,6 +174,10 @@ export class Gateway {
         }
     }
 
+    private requestOptions(): [] | [{ signal: AbortSignal }] {
+        return this.signal ? [{ signal: this.signal }] : [];
+    }
+
     /** Provider-specific request parameters configured for the model (`models[].extraParams`). */
     private extraParams(modelId: string): Record<string, unknown> {
         return this.registry.get(modelId)?.extraParams ?? {};
@@ -187,7 +195,7 @@ export class Gateway {
     ): Promise<CompletionResponse> {
         if (!onToken) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            return (await client.chat.completions.create(params as any)) as unknown as CompletionResponse;
+            return (await client.chat.completions.create(params as any, ...this.requestOptions())) as unknown as CompletionResponse;
         }
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -195,7 +203,7 @@ export class Gateway {
             ...params,
             stream: true,
             stream_options: { include_usage: true },
-        })) as AsyncIterable<{
+        }, ...this.requestOptions())) as AsyncIterable<{
             choices: Array<{
                 delta?: {
                     content?: string | null;
@@ -317,7 +325,7 @@ export class Gateway {
                 }
                 return;
             } catch (err) {
-                if (yielded) throw err;
+                if (yielded || this.signal?.aborted) throw err;
                 lastError = err;
                 const reason = err instanceof Error ? err.message : String(err);
                 const nextModel = candidates[i + 1];
@@ -378,7 +386,7 @@ export class Gateway {
                 return result;
             } catch (err) {
                 // Part of the answer was already streamed — another model would repeat it.
-                if (err instanceof PartialStreamError) throw err;
+                if (err instanceof PartialStreamError || this.signal?.aborted) throw err;
                 lastError = err;
                 const reason = err instanceof Error ? err.message : String(err);
                 process.stderr.write(`[gateway] failover: model "${modelId}" failed: ${reason}\n`);
@@ -463,6 +471,7 @@ export class Gateway {
                 const client = this.clientFor(modelId);
                 const upstreamModel = this.upstreamModelName(modelId);
                 for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+                    this.signal?.throwIfAborted(); // no retries for someone who has left
                     try {
                         response = await this.requestCompletion(
                             client,
@@ -559,7 +568,7 @@ export class Gateway {
             stream: true,
             stream_options: { include_usage: true },
             ...extraParams,
-        })) as import("openai/streaming").Stream<import("openai/resources").ChatCompletionChunk>;
+        }, ...this.requestOptions())) as import("openai/streaming").Stream<import("openai/resources").ChatCompletionChunk>;
 
         let inputTokens = 0;
         let outputTokens = 0;

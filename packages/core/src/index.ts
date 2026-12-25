@@ -19,7 +19,7 @@ export { registerBuiltinTools, editFileTool, grepTool } from "./tools/builtin/in
 export { buildRepoMap, DEFAULT_REPO_MAP_MAX_TOKENS } from "./tools/repo-map/index.js";
 export type { RepoMapOptions } from "./tools/repo-map/index.js";
 
-export { AgentRuntime, hashPrompt } from "./agent/agent-runtime.js";
+export { AgentRuntime, TurnInterruptedError, hashPrompt } from "./agent/agent-runtime.js";
 export type { AgentConfig, AgentTurnResult, AgentRunOptions } from "./agent/agent-runtime.js";
 export {
     getDb,
