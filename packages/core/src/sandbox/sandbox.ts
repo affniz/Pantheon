@@ -46,6 +46,34 @@ export interface AllowlistConfig {
 }
 
 /**
+ * Interpreter options that may precede the script. Everything else is refused, not
+ * just `-e`/`-c`: `-p`, `--import`, `--env-file`, combined forms like `-pe` and
+ * whatever the next release adds all lead to running code given on the command line.
+ * Options after the script belong to the script and are not restricted.
+ */
+const NODE_OPTIONS_OK =
+    "--test|--test-(?:name-pattern|concurrency|timeout)=\\S+|--test-only|--test-reporter=\\w+|--check|-c|--version|-v|--help|-h|" +
+    "--no-warnings|--no-deprecation|--trace-(?:warnings|deprecation|uncaught)|--enable-source-maps|--expose-gc|" +
+    "--max-old-space-size=\\d+|--stack-size=\\d+|--experimental-(?:strip-types|vm-modules|test-coverage)";
+const PYTHON_OPTIONS_OK = "-[uBsEIOq]+|-W\\w+|-V|--version|--help|-h";
+
+const NODE_BLOCKED = [
+    new RegExp(`^(?=-)(?!(?:(?:${NODE_OPTIONS_OK})(?:\\s+|$))*(?:[^-\\s]|$))`),
+    // No script at all: the program would be read from stdin (`echo … | node`)
+    /^(?!.*(?:^|\s)(?:--version|-v|--help|-h|--test)(?:\s|$))(?:-\S*(?:\s+|$))*$/,
+    /https?:\/\//,       // block URL arguments (downloading scripts)
+    /\.\.\/.*\.(j|t)s/,  // block path traversal to .js/.ts files
+];
+const PYTHON_BLOCKED = [
+    new RegExp(`^(?=-)(?!(?:(?:${PYTHON_OPTIONS_OK})(?:\\s+|$))*(?:-m\\s+(?:pytest|unittest)(?:\\s|$)|[^-\\s]|$))`),
+    /^(?!.*(?:^|\s)(?:--version|-V|--help|-h)(?:\s|$))(?:-\S*(?:\s+|$))*$/,
+    /https?:\/\//,       // block URL args
+    /\.\.\/.*\.py/,      // block path traversal to .py files
+];
+/** Options that replace the shell, or inject options into the node process, package scripts run in. */
+const PACKAGE_MANAGER_BLOCKED = [/--script-shell/, /--node-options/];
+
+/**
  * Default shell command allowlist.
  * Contains commonly needed read-only and testing commands.
  * Users can extend this via config or add per-session overrides.
@@ -75,8 +103,18 @@ export const DEFAULT_SHELL_ALLOWLIST: ShellAllowlistEntry[] = [
         // -exec/-ok run programs, -delete removes files, -fprint*/-fls write files
         blockedArgs: [/-exec/, /-ok(dir)?\b/, /-delete\b/, /-fprint/, /-fls\b/],
     },
-    { command: "sort",   description: "Sort lines of text", blockedArgs: [/(^|\s)(-o|--output)\b/] },
-    { command: "uniq",   description: "Report or filter duplicate lines" },
+    {
+        command: "sort",
+        description: "Sort lines of text",
+        // -o writes a file (also as -oFILE, -uo FILE), --compress-program runs one;
+        // GNU accepts abbreviated long options
+        blockedArgs: [/(^|\s)-(?!-)[a-zA-Z]*o/, /(^|\s)--(o|co)/],
+    },
+    {
+        command: "uniq",
+        description: "Report or filter duplicate lines",
+        blockedArgs: [/^(?:-[fsw]\s+\d+\s+|-(?![fsw]\s)\S+\s+)*[^-\s]\S*\s+[^-\s]/], // a second file is written to
+    },
     { command: "diff",   description: "Compare files line by line" },
     {
         command: "awk",
@@ -110,7 +148,11 @@ export const DEFAULT_SHELL_ALLOWLIST: ShellAllowlistEntry[] = [
     { command: "pwd",     description: "Print working directory" },
     { command: "which",   description: "Locate a command" },
     { command: "type",    description: "Describe command type" },
-    { command: "env",     description: "Print environment variables" },
+    {
+        command: "env",
+        description: "Print environment variables",
+        blockedArgs: [/\S/], // `env CMD …` runs CMD
+    },
     { command: "printenv",description: "Print environment variable values" },
     { command: "uname",   description: "Print system info" },
     { command: "date",    description: "Print current date and time" },
@@ -149,22 +191,26 @@ export const DEFAULT_SHELL_ALLOWLIST: ShellAllowlistEntry[] = [
         subcommands: ["list", "ls", "outdated", "info", "view", "why", "audit", "doctor",
                       "run", "test", "pack", "version"],
         description: "npm package manager (safe subcommands)",
+        blockedArgs: PACKAGE_MANAGER_BLOCKED,
     },
     {
         command: "pnpm",
         subcommands: ["list", "ls", "outdated", "info", "view", "why", "audit",
                       "run", "test"],
         description: "pnpm package manager (safe subcommands)",
+        blockedArgs: PACKAGE_MANAGER_BLOCKED,
     },
     {
         command: "yarn",
         subcommands: ["list", "outdated", "info", "why", "audit", "run", "test"],
         description: "yarn package manager (safe subcommands)",
+        blockedArgs: PACKAGE_MANAGER_BLOCKED,
     },
     {
         command: "bun",
         subcommands: ["run", "test", "pm"],
         description: "bun runtime (safe subcommands)",
+        blockedArgs: [/^run\s+-/], // `bun run -` reads the program from stdin; -e, --preload
     },
 
     // ── TypeScript / Linting / Testing ────────────────────────────────────────
@@ -176,56 +222,63 @@ export const DEFAULT_SHELL_ALLOWLIST: ShellAllowlistEntry[] = [
     { command: "mocha",  description: "Mocha test runner" },
 
     // ── Language runtimes — testing/safe use only ─────────────────────────────
-    {
-        command: "node",
-        description: "Node.js runtime",
-        blockedArgs: [
-            /-e\s/,
-            /--eval/,
-            /https?:\/\//,   // block URL arguments (downloading scripts)
-            /\.\.\/.*\.(j|t)s/,  // block path traversal to .js/.ts files
-        ],
-    },
-    {
-        command: "python",
-        description: "Python interpreter",
-        blockedArgs: [
-            /-c\s/,
-            /--eval/,
-            /-m\s*(?!pytest|unittest)/,  // block -m except pytest/unittest
-            /https?:\/\//,               // block URL args
-            /\.\.\/.*\.py/,             // block path traversal to .py files
-        ],
-    },
-    {
-        command: "python3",
-        description: "Python 3 interpreter",
-        blockedArgs: [
-            /-c\s/,
-            /--eval/,
-            /-m\s*(?!pytest|unittest)/,
-            /https?:\/\//,
-            /\.\.\/.*\.py/,
-        ],
-    },
+    { command: "node",    description: "Node.js runtime", blockedArgs: NODE_BLOCKED },
+    { command: "python",  description: "Python interpreter", blockedArgs: PYTHON_BLOCKED },
+    { command: "python3", description: "Python 3 interpreter", blockedArgs: PYTHON_BLOCKED },
 
     // ── Go / Rust / other ─────────────────────────────────────────────────────
     {
         command: "go",
         subcommands: ["test", "vet", "build", "run", "generate", "list", "doc", "env", "version"],
         description: "Go toolchain",
+        // options naming a program to run, remote packages, persistent settings
+        blockedArgs: [/(^|\s)--?(exec|toolexec|vettool)\b/, /^run\s+\S*@/, /^env\s.*-w\b/],
     },
     {
         command: "cargo",
         subcommands: ["test", "build", "check", "clippy", "fmt", "doc", "run", "tree"],
         description: "Rust cargo build tool",
+        blockedArgs: [/(^|\s)--config\b/], // can set a runner or compiler wrapper
     },
     {
         command: "make",
         description: "make build tool",
-        blockedArgs: [/[;|&]\s*(rm|mv|cp|chmod|chown|dd|mkfs)/],
+        blockedArgs: [
+            /[;|&]\s*(rm|mv|cp|chmod|chown|dd|mkfs)/,
+            // Makefile code on the command line: --eval, $(shell …), another shell, stdin
+            /(^|\s)--ev/, /\$[({]/, /(^|\s)(SHELL|\.SHELLFLAGS|MAKEFLAGS)\s*[:+?]*=/, /(^|\s)(-f|--(make)?file)[\s=]*-(\s|$)/,
+        ],
     },
 ];
+
+/**
+ * Variables that make an allowed program load or run something else when set in
+ * front of it (`NODE_OPTIONS=--require=./x.js node app.js`, `PATH=./bin git status`).
+ * Ordinary ones — NODE_ENV, CI, DEBUG, an app's own settings — are fine.
+ */
+const DANGEROUS_ENV = new RegExp(
+    "^(?:" + [
+        "PATH", "HOME", "IFS", "ENV", "BASH_\\w*", "SHELL\\w*", "ZDOTDIR", "XDG_CONFIG_\\w*", "LD_\\w*", "DYLD_\\w*",
+        "NODE_(?!ENV$|NO_WARNINGS$)\\w*", "NPM_CONFIG_\\w*", "BUN_\\w*", "GIT_\\w*", "SSH_\\w*", "\\w*PAGER", "\\w*EDITOR", "VISUAL", "BROWSER",
+        "PYTHON(?!UNBUFFERED$|DONTWRITEBYTECODE$|HASHSEED$|IOENCODING$)\\w*", "PERL\\w*", "RUBY\\w*", "_?JAVA_\\w*", "JDK_\\w*",
+        "RIPGREP_CONFIG_PATH", "LESS\\w*", "(?:GNU)?MAKEF\\w*", "GOFLAGS", "GOROOT", "GOENV", "CARGO_\\w*", "RUSTC\\w*", "RUSTFLAGS", "RUSTDOC\\w*", "CC", "CXX",
+    ].join("|") + ")$",
+);
+
+/** Where a command may be named by path. Any other path could be a project file called `git`. */
+const TRUSTED_BIN_DIRS = new Set([
+    "/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "node_modules/.bin", "./node_modules/.bin",
+]);
+
+/** Commands whose arguments are files: every path-like argument must be inside the project. */
+const FILE_COMMANDS = new Set(["cat", "head", "tail", "stat", "file", "wc", "node", "python", "python3"]);
+/**
+ * Commands that read files but also take patterns, where `/foo/` may be a regex.
+ * An argument is refused only when it names something that exists outside the project.
+ */
+const PATTERN_AND_FILE_COMMANDS = new Set([
+    "ls", "grep", "egrep", "fgrep", "rg", "find", "sort", "uniq", "diff", "awk", "sed", "cut", "jq", "git",
+]);
 
 /**
  * Build an effective allowlist by starting with the defaults,
@@ -464,13 +517,20 @@ export class Sandbox {
 
         for (let i = 0; i < tokens.length; i++) {
             const token = tokens[i]!;
-            if (/^[A-Z_][A-Z0-9_]*=/.test(token)) {
-                // env var assignment — skip
+            const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(token);
+            if (assignment) {
+                if (DANGEROUS_ENV.test(assignment[1]!.toUpperCase())) {
+                    throw new Error(`Setting ${assignment[1]} for a command is not allowed: it can make the command run another program.`);
+                }
                 argStart = i + 1;
                 continue;
             }
-            // Strip any path prefix: /usr/bin/git → git
-            cmdBinary = token.split("/").pop() ?? token;
+            // /usr/bin/git → git
+            const slash = token.lastIndexOf("/");
+            if (slash >= 0 && !TRUSTED_BIN_DIRS.has(token.slice(0, slash))) {
+                throw new Error(`Command "${token}" is not on the allowlist. Use the command's plain name.`);
+            }
+            cmdBinary = token.slice(slash + 1);
             argStart = i + 1;
             break;
         }
@@ -506,11 +566,21 @@ export class Sandbox {
             }
         }
 
-        // Check blocked argument patterns
+        const args = shellWords(trimmed).slice(argStart);
+        const checksPaths = FILE_COMMANDS.has(cmdBinary) || PATTERN_AND_FILE_COMMANDS.has(cmdBinary);
+
+        // {a,b} turns into several arguments these checks would never see
+        if ((checksPaths || entry.blockedArgs?.length) && args.some((w) => w.braces)) {
+            throw new Error("Brace expansion {…} is not allowed here; write the arguments out.");
+        }
+
+        // Check blocked argument patterns — both as written and as the program will
+        // receive them, since `-ex"ec"` and `-exec` are the same argument.
         if (entry.blockedArgs && entry.blockedArgs.length > 0) {
-            const rest = tokens.slice(argStart).join(" ");
+            const withoutRedirects = (line: string) => line.replace(/\s*\d*>(?:&\d|>?\s*\/dev\/null)(?=\s|$)/g, "").trim();
+            const forms = [tokens.slice(argStart).join(" "), args.map((w) => w.text).join(" ")].map(withoutRedirects);
             for (const blockedPattern of entry.blockedArgs) {
-                if (blockedPattern.test(rest)) {
+                if (forms.some((form) => blockedPattern.test(form))) {
                     throw new Error(
                         `Command "${command.slice(0, 100)}" contains a blocked argument pattern (${blockedPattern.toString()})`
                     );
@@ -519,48 +589,43 @@ export class Sandbox {
         }
 
         // Validate any file path arguments are within the project root
-        this.validateArgPaths(cmdBinary, tokens.slice(argStart));
+        if (checksPaths) this.validateArgPaths(args, FILE_COMMANDS.has(cmdBinary));
     }
 
     /**
-     * Validates that any file path arguments in the command are within the project root.
-     * Applied after allowlist check passes, for commands that accept file paths.
-     * Throws if any argument resolves to a path outside the jail.
+     * Refuse arguments that name files outside the project, after quote removal and
+     * including paths inside options (`-f/etc/passwd`, `--file=/etc/passwd`) and
+     * symlinks that lead outside.
      *
-     * Commands checked: cat, head, tail, node, python, python3, stat, file, wc
+     * @param strict Every argument is a file name, so an outside path is refused even
+     *   if it does not exist. Otherwise it may be a pattern (see PATTERN_AND_FILE_COMMANDS).
      */
-    private validateArgPaths(cmdBinary: string, argTokens: string[]): void {
-        const PATH_ARG_COMMANDS = new Set([
-            "cat", "head", "tail", "stat", "file", "wc",
-            "node", "python", "python3",
-        ]);
-
-        if (!PATH_ARG_COMMANDS.has(cmdBinary)) return;
-
-        for (const rawToken of argTokens) {
-            // Compare what the shell will see: quotes are removed before the program runs,
-            // so `cat "/etc/passwd"` must be treated exactly like `cat /etc/passwd`.
-            const token = rawToken.replace(/["']/g, "");
-
+    private validateArgPaths(args: ShellWord[], strict: boolean): void {
+        for (const word of args) {
             // The shell would expand these to paths this check cannot see
-            if (token.startsWith("~") || token.includes("$")) {
+            if (word.tilde || word.expands) {
                 throw new Error(
-                    `Argument "${rawToken}" uses shell expansion; pass a literal path inside the project instead.`
+                    `Argument "${word.text}" uses shell expansion; pass a literal path inside the project instead.`
                 );
             }
 
-            // Skip flags (starting with -) and non-path-looking tokens
-            if (token.startsWith("-")) continue;
+            const isOption = word.text.startsWith("-");
+            const candidate = isOption ? /^(?:--?[\w-]+=|-[A-Za-z]+(?=[/.]))(.+)$/.exec(word.text)?.[1] : word.text;
+            if (!candidate || /^\/dev\/(null|stdin|stdout|stderr)$/.test(candidate)) continue;
+            if (isOption && candidate === "/") continue; // a delimiter: cut -d/, awk -F/
 
-            // Validate absolute paths and relative traversals outside current dir
-            if (token.startsWith("/") || token.startsWith("../") || token === ".." || token.includes("/../")) {
-                try {
-                    this.resolvePath(token);
-                } catch {
-                    throw new Error(
-                        `Argument "${token}" resolves to a path outside the project root. Access denied.`
-                    );
-                }
+            const pathLike = candidate.startsWith("/") || candidate.split("/").includes("..");
+            // Of an unquoted glob, check the directory it starts in: /et?/passwd → /
+            const target = word.glob && pathLike ? candidate.slice(0, candidate.search(/[*?[]/)).replace(/[^/]*$/, "") || "." : candidate;
+            const exists = fs.existsSync(path.resolve(this.projectRoot, target));
+            if (!exists && !(strict && pathLike)) continue;
+
+            try {
+                this.resolvePath(target);
+            } catch {
+                throw new Error(
+                    `Argument "${candidate}" resolves to a path outside the project root. Access denied.`
+                );
             }
         }
     }
@@ -603,13 +668,72 @@ export class Sandbox {
     }
 }
 
+/** One argument as the program receives it, and what the shell would still do to it. */
+interface ShellWord {
+    /** The argument after quote removal. */
+    text: string;
+    /** Contains a live `$NAME` / `${…}`. */
+    expands: boolean;
+    /** Starts with an unquoted `~`. */
+    tilde: boolean;
+    /** Contains an unquoted `*`, `?` or `[`. */
+    glob: boolean;
+    /** Contains an unquoted `{a,b}` or `{1..3}`. */
+    braces: boolean;
+}
+
+/** Split one simple command into words, resolving quotes and escapes the way `sh` does. */
+function shellWords(command: string): ShellWord[] {
+    const words: ShellWord[] = [];
+    let word: ShellWord | undefined;
+    let unquoted = ""; // the word with quoted characters masked, for spotting live syntax
+    let quote: "'" | '"' | null = null;
+
+    const add = (ch: string, live: boolean) => {
+        word ??= { text: "", expands: false, tilde: false, glob: false, braces: false };
+        word.text += ch;
+        unquoted += live ? ch : "_";
+    };
+    const end = () => {
+        if (!word) return;
+        word.tilde = unquoted.startsWith("~");
+        word.glob = /[*?[]/.test(unquoted);
+        word.braces = /\{[^{}]*(,|\.\.)[^{}]*\}/.test(unquoted);
+        words.push(word);
+        word = undefined;
+        unquoted = "";
+    };
+
+    for (let i = 0; i < command.length; i++) {
+        const ch = command[i]!;
+        const next = command[i + 1];
+        if (quote === "'") {
+            if (ch === "'") quote = null;
+            else add(ch, false);
+        } else if (ch === "\\" && next !== undefined && (quote === null || /["$`\\]/.test(next))) {
+            add(next, false);
+            i++;
+        } else if (quote === '"' ? ch === '"' : ch === "'" || ch === '"') {
+            add("", false); // "" is an (empty) argument
+            quote = quote === '"' ? null : (ch as "'" | '"');
+        } else if (quote === null && /\s/.test(ch)) {
+            end();
+        } else {
+            add(ch, quote === null);
+            if (ch === "$" && next !== undefined && /[\w{@*#?!-]/.test(next)) word!.expands = true;
+        }
+    }
+    end();
+    return words;
+}
+
 /**
  * Split a shell command line into its simple commands, refusing constructs that
  * would run something the allowlist never gets to see.
  *
  * Allowed:  pipelines and lists (`|`, `&&`, `||`, `;`), quoting, `2>&1`-style
  *           descriptor duplication, and discarding output to /dev/null.
- * Refused:  command substitution (`$(…)`, backticks), process substitution,
+ * Refused:  command substitution (`$(…)`, backticks), `$'…'` quoting, process substitution,
  *           redirection to or from files, here-documents and background `&`.
  *
  * This is a deliberately conservative scanner, not a shell parser: when in doubt
@@ -653,6 +777,7 @@ export function splitShellCommand(command: string): string[] {
             continue;
         }
 
+        if (ch === "$" && (next === "'" || next === '"')) refuse("$'…' quoting");
         if (ch === "\\" && next !== undefined) {
             if (next === "\n") refuse("Line continuation");
             current += ch + next;
