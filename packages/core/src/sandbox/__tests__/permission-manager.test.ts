@@ -31,6 +31,13 @@ describe("PermissionManager", () => {
         });
     });
 
+    it.each([undefined, null, "", "yes", "ALLOW_ONCE", true, {}])("treats an unrecognised decision (%j) as a refusal", async (decision) => {
+        mockPrompt.mockResolvedValue(decision);
+        expect(await manager.check("shell", {}, "destructive")).toBe(false);
+        expect(await manager.check("read", {}, "safe")).toBe(false);
+        expect(manager.isAlwaysAllowed("read")).toBe(false);
+    });
+
     describe("Safe tools", () => {
         it("prompts on first use, skips prompt after always_allow", async () => {
             mockPrompt.mockResolvedValue("always_allow");
