@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -379,6 +379,22 @@ describe("models", () => {
     it("rejects an unknown or missing default model", async () => {
         expect((await api("PUT", "/api/models/default", {})).status).toBe(400);
         expect((await api("PUT", "/api/models/default", { id: "not-a-model" })).status).toBe(404);
+    });
+});
+
+describe("setting the default model", () => {
+    const file = path.join(tmpHome, ".pantheon", "config.yml");
+    afterEach(() => {
+        fs.rmSync(file, { force: true });
+        delete process.env["LITELLM_MASTER_KEY"];
+    });
+
+    it("saves the choice without copying the gateway key into the file", async () => {
+        process.env["LITELLM_MASTER_KEY"] = "sk-only-in-the-environment";
+        expect((await api("PUT", "/api/models/default", { id: "llama-smart" })).status).toBe(200);
+        expect((await json(await api("GET", "/api/models"))).defaultModel).toBe("llama-smart");
+        expect(fs.readFileSync(file, "utf-8")).toBe('defaultModel: "llama-smart"\n');
+        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     });
 });
 

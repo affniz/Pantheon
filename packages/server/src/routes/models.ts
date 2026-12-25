@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { ModelRegistry, loadConfig, saveConfig } from "@pantheon/core";
+import { ModelRegistry } from "@pantheon/core";
 
 export const modelsRouter = new Hono();
 
@@ -18,12 +18,8 @@ modelsRouter.put("/default", async (c) => {
     if (!id) return c.json({ error: "Model ID is required" }, 400);
 
     const registry = new ModelRegistry();
-    const model = registry.get(id);
-    if (!model) return c.json({ error: `Model "${id}" not found` }, 404);
-
-    const config = loadConfig();
-    config.defaultModel = id;
-    saveConfig(config, true); // save to global config
+    if (!registry.get(id)) return c.json({ error: `Model "${id}" not found` }, 404);
+    registry.setDefault(id);
 
     return c.json({ ok: true, defaultModel: id });
 });

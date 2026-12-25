@@ -1,5 +1,5 @@
 import type { ModelConfig, PantheonConfig, RoutingConfig } from "@pantheon/shared";
-import { loadConfig, saveConfig } from "../config/loader.js";
+import { loadConfig, saveConfig, saveDefaultModel } from "../config/loader.js";
 
 export class ModelRegistry {
     private config: PantheonConfig;
@@ -38,8 +38,8 @@ export class ModelRegistry {
 
     setDefault(id: string): void {
         if (!this.get(id)) throw new Error(`Model "${id}" not found.`);
+        saveDefaultModel(id);
         this.config.defaultModel = id;
-        saveConfig(this.config);
     }
 
     getGatewayConfig() {
