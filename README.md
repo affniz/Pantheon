@@ -212,7 +212,7 @@ On PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extensio
 
 ### Authentication
 
-Out of the box there is none, and none is needed: the server listens on `127.0.0.1` only and serves the one person logged in to the machine. **Before exposing it on a network, turn authentication on** — the API drives an agent that can run commands and read files.
+Out of the box there is none, and none is needed: the server listens on `127.0.0.1` only and serves the one person logged in to the machine. Requests that other websites make through your browser are refused (by `Origin` and `Host`); to reach the server under a domain name, set `PANTHEON_PUBLIC_URL`. **Before exposing it on a network, turn authentication on** — the API drives an agent that can run commands and read files.
 
 ```bash
 # .env
@@ -257,7 +257,7 @@ pantheon auth logout                                        # revokes the token 
 
 **What is isolated.** With auth required, each user sees and can continue only their own sessions, their semantic memory, and the live activity of their own sessions. Traces, cost totals, agent records and plugin management are still instance-wide in v0.9 — treat everyone you admit as trusted with those. Per-resource roles are planned for v1.0.
 
-Details: tokens are stored only as SHA-256 hashes and shown once; the CLI login uses a loopback redirect with a single-use code bound to a PKCE-style verifier, so the token never passes through the browser; OAuth state is signed and tied to the initiating browser; cookie-authenticated writes are checked against the server's origin.
+Details: tokens are stored only as SHA-256 hashes and shown once; the CLI login uses a loopback redirect with a single-use code bound to a PKCE-style verifier, so the token never passes through the browser; OAuth state is signed and tied to the initiating browser; writes and WebSocket connections are checked against the server's origin unless they carry an API token.
 
 ---
 

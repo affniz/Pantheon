@@ -63,21 +63,68 @@ export async function authenticate(c: Context): Promise<{ user: User; method: Au
     return undefined;
 }
 
-/**
- * Cookie-authenticated requests that change state must come from our own origin.
- * (SameSite=Lax already stops cross-site POSTs in current browsers; this covers
- * the rest. Token-authenticated requests are immune to CSRF and are not checked.)
- */
-function crossSiteWrite(c: Context): boolean {
-    if (["GET", "HEAD", "OPTIONS"].includes(c.req.method)) return false;
-    const origin = c.req.header("origin");
-    if (!origin) return false; // non-browser client
-    const expected = getAuthConfig().publicUrl ?? new URL(c.req.url).origin;
-    return origin !== new URL(expected).origin;
+/** Host (name and non-default port) a URL or Host header value refers to; undefined when malformed. */
+function hostOf(value: string): string | undefined {
+    try {
+        return new URL(value.includes("://") ? value : `http://${value}`).host;
+    } catch {
+        return undefined;
+    }
+}
+
+/** The host the client addressed. The WebSocket adapter builds its own URL, so the header comes first. */
+function requestHost(c: Context): string | undefined {
+    return hostOf(c.req.header("host") ?? c.req.url);
 }
 
 /**
- * Enforces authentication when `auth.mode` is `required`; a no-op otherwise.
+ * True when a browser is sending this request on behalf of another website and it
+ * could do something: change state, or open the live WebSocket feed.
+ *
+ * Listening on localhost is no protection here. Any page the user visits can POST
+ * to http://localhost:3000 (a "simple" request needs no CORS preflight) and can
+ * open a WebSocket to it. Reads need no check: without CORS headers the browser
+ * does not let the page see the response. Non-browser clients send no `Origin`.
+ */
+function crossSiteRequest(c: Context): boolean {
+    const isUpgrade = c.req.header("upgrade")?.toLowerCase() === "websocket";
+    if (!isUpgrade && ["GET", "HEAD", "OPTIONS"].includes(c.req.method)) return false;
+
+    const origin = c.req.header("origin");
+    if (origin === undefined) {
+        const site = c.req.header("sec-fetch-site");
+        return site === "cross-site" || site === "same-site";
+    }
+    const { publicUrl } = getAuthConfig();
+    if (publicUrl) {
+        if (URL.canParse(publicUrl) && origin === new URL(publicUrl).origin) return false;
+        // The configured URL is the only accepted origin once other people can sign in
+        if (getAuthConfig().mode === "required") return true;
+    }
+    const from = origin.includes("://") ? hostOf(origin) : undefined; // "null": sandboxed frame, file://
+    return from === undefined || from !== requestHost(c);
+}
+
+/**
+ * With auth off, the `Host` a request names must be one that cannot belong to a
+ * website: loopback, an IP address, a single-label name (a Docker service, a
+ * machine on the LAN) or the configured public URL. A page on evil.example can
+ * re-point its own DNS name at 127.0.0.1 ("DNS rebinding"); its requests are then
+ * same-origin to the browser, and only the Host header still gives them away.
+ */
+function untrustedHost(c: Context): boolean {
+    const host = requestHost(c);
+    if (host === undefined) return true;
+    const { publicUrl } = getAuthConfig();
+    if (publicUrl && host === hostOf(publicUrl)) return false;
+    const name = new URL(`http://${host}`).hostname;
+    const isAddress = name.startsWith("[") || /^\d+(\.\d+){3}$/.test(name);
+    return !isAddress && name.includes(".") && !name.endsWith(".localhost");
+}
+
+/**
+ * Refuses requests other websites make through the user's browser, and enforces
+ * authentication when `auth.mode` is `required`.
  * When a valid credential is presented it is attached to the context even in
  * `off` mode, so `/api/auth/me` and session ownership keep working.
  */
@@ -104,8 +151,13 @@ export const authMiddleware = createMiddleware(async (c, next) => {
         c.header("WWW-Authenticate", 'Bearer realm="pantheon"');
         return c.json({ error: "Authentication required" }, 401);
     }
-    if (identity?.method === "session" && crossSiteWrite(c)) {
-        return c.json({ error: "Cross-site request blocked" }, 403);
+    // An API token cannot be attached by a browser on its own, so presenting one
+    // proves the request was intended.
+    if (identity?.method !== "token") {
+        if (mode === "off" && untrustedHost(c)) {
+            return c.json({ error: "Unrecognised Host header. Set PANTHEON_PUBLIC_URL to use this address." }, 403);
+        }
+        if (crossSiteRequest(c)) return c.json({ error: "Cross-site request blocked" }, 403);
     }
     return next();
 });
