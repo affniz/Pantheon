@@ -106,7 +106,11 @@ interface Evt { event: string; data: Record<string, unknown> }
  * Run a chat turn the way the CLI does: read the SSE stream as it arrives and
  * answer permission prompts while the turn is still running.
  */
-async function chat(body: Record<string, unknown>, decide: (toolName: string) => "always_allow" | "allow_once" | "deny" = () => "always_allow"): Promise<Evt[]> {
+type Decision = "always_allow" | "allow_once" | "deny";
+async function chat(
+    body: Record<string, unknown>,
+    decide: (toolName: string, toolCallId: string) => Decision | Promise<Decision> = () => "always_allow",
+): Promise<Evt[]> {
     const res = await app.request("/api/chat", { method: "POST", headers: headers(true), body: JSON.stringify(body) });
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
@@ -130,7 +134,7 @@ async function chat(body: Record<string, unknown>, decide: (toolName: string) =>
                 const answer = await app.request("/api/chat/respond", {
                     method: "POST",
                     headers: headers(true),
-                    body: JSON.stringify({ toolCallId: evt.data["toolCallId"], decision: decide(String(evt.data["toolName"])) }),
+                    body: JSON.stringify({ toolCallId: evt.data["toolCallId"], decision: await decide(String(evt.data["toolName"]), String(evt.data["toolCallId"])) }),
                 });
                 expect(answer.status).toBe(200);
             }
@@ -263,6 +267,23 @@ describe("end-to-end: single agent", () => {
         const toldModel = requests.filter((r) => r.tools).at(-1)!.messages.at(-1)!;
         expect(toldModel.role).toBe("tool");
         expect(String(toldModel.content)).toMatch(/denied/i);
+    });
+
+    it("a malformed approval approves nothing, and the prompt can still be answered", async () => {
+        script("simple", [
+            { toolCall: { id: "call_y", name: "write_file", args: { path: "unwanted.txt", content: "x" } } },
+            { content: "Not created." },
+        ]);
+        const statuses: number[] = [];
+        await chat({ prompt: "make a file", workingDir: project }, async (_tool, toolCallId): Promise<Decision> => {
+            for (const payload of [{ toolCallId }, { toolCallId, decision: "yes" }, { toolCallId, decision: null }, { decision: "allow_once" }, null]) {
+                const res = await app.request("/api/chat/respond", { method: "POST", headers: headers(true), body: JSON.stringify(payload) });
+                statuses.push(res.status);
+            }
+            return "deny"; // the helper asserts this one is accepted (200)
+        });
+        expect(statuses).toEqual([400, 400, 400, 400, 400]);
+        expect(fs.existsSync(path.join(project, "unwanted.txt"))).toBe(false);
     });
 
     it("the sandbox holds end-to-end: escapes are refused and reported back to the model", async () => {

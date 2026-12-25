@@ -5,6 +5,7 @@ import {
     Gateway,
     Sandbox,
     PermissionManager,
+    isPermissionDecision,
     ToolRegistry,
     registerBuiltinTools,
     AgentRuntime,
@@ -563,8 +564,12 @@ chatRouter.post("/", async (c) => {
  * Body: { toolCallId: string, decision: "allow_once" | "always_allow" | "deny" }
  */
 chatRouter.post("/respond", async (c) => {
-    const body = await c.req.json<{ toolCallId: string; decision: PermissionDecision }>();
-    const { toolCallId, decision } = body;
+    const body = await c.req.json<{ toolCallId?: unknown; decision?: unknown } | null>().catch(() => null);
+    const { toolCallId, decision } = body ?? {};
+    if (typeof toolCallId !== "string" || !isPermissionDecision(decision)) {
+        // The request stays pending, so a corrected answer can still be given
+        return c.json({ error: 'toolCallId and decision ("allow_once", "always_allow" or "deny") are required' }, 400);
+    }
 
     const entry = pendingPermissions.get(toolCallId);
     if (!entry) {

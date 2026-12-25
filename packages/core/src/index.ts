@@ -11,7 +11,7 @@ export { Sandbox, splitShellCommand } from "./sandbox/sandbox.js";
 export { HostExecutor, DockerExecutor, filterEnv } from "./sandbox/executor.js";
 export type { CommandExecutor, ExecRequest, ExecResult, DockerExecutorOptions } from "./sandbox/executor.js";
 export type { SandboxConfig } from "./sandbox/sandbox.js";
-export { PermissionManager } from "./sandbox/permission-manager.js";
+export { PermissionManager, isPermissionDecision } from "./sandbox/permission-manager.js";
 export type { PermissionDecision, PermissionCallback } from "./sandbox/permission-manager.js";
 export { ToolRegistry } from "./tools/tool-registry.js";
 export type { Tool, OpenAITool } from "./tools/tool-registry.js";

@@ -9,6 +9,11 @@
 
 export type PermissionDecision = "allow_once" | "always_allow" | "deny";
 
+/** Check a decision that came from outside the process (an HTTP body, a plugin). */
+export function isPermissionDecision(value: unknown): value is PermissionDecision {
+    return value === "allow_once" || value === "always_allow" || value === "deny";
+}
+
 /**
  * Callback that prompts the user for a permission decision.
  * The UI layer (CLI/Ink) provides this implementation.
@@ -53,7 +58,8 @@ export class PermissionManager {
         if (safety === "destructive") {
             // Destructive tools always prompt — no "always allow" shortcut
             const decision = await this.promptUser(toolName, args, safety);
-            return decision !== "deny";
+            // Named approvals only: anything unexpected is a refusal, not a yes
+            return decision === "allow_once" || decision === "always_allow";
         }
 
         // Safe tools — check if already always-allowed
@@ -69,7 +75,7 @@ export class PermissionManager {
                 return true;
             case "allow_once":
                 return true;
-            case "deny":
+            default:
                 return false;
         }
     }
