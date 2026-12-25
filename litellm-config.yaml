@@ -62,4 +62,4 @@ router_settings:
     AuthenticationErrorRetries: 0
 
 general_settings:
-  master_key: sk-pantheon-local
+  master_key: os.environ/LITELLM_MASTER_KEY # set by docker-compose.yml

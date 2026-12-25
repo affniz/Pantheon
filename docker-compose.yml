@@ -3,11 +3,15 @@ services:
     image: ghcr.io/berriai/litellm:main-stable
     container_name: pantheon-gateway
     ports:
-      - "4000:4000"
+      # This machine only: whoever reaches the gateway with its key can spend your
+      # provider credit. pantheon-server uses the internal network, not this port.
+      - "127.0.0.1:4000:4000"
     volumes:
       - ./litellm-config.yaml:/app/config.yaml
     command: [ "--config", "/app/config.yaml", "--port", "4000" ]
     environment:
+      # The default is public knowledge; set your own in .env (see .env.example)
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-pantheon-local}
       - GROQ_API_KEY=${GROQ_API_KEY}
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
       # Optional fallback providers (claude-fallback / gpt-fallback in litellm-config.yaml)
@@ -31,6 +35,7 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - LITELLM_BASE_URL=http://litellm:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-pantheon-local}
       - SENTRY_DSN=${SENTRY_DSN:-}
       - NODE_ENV=${NODE_ENV:-production}
       # Fallback workspace root used when the CLI doesn't send workingDir.
