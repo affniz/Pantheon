@@ -253,6 +253,30 @@ describe("Gateway — failover chain (v0.8)", () => {
             expect(result.message.content).toBe("recovered");
             expect(callCount).toBe(2);
         });
+
+        it("does not retry an error a retry cannot fix (no credit)", async () => {
+            const registry = makeRegistry(["my-model"]);
+            const gateway = new Gateway(registry as any, undefined, FAST);
+            const create = patchCompletions(gateway, new Map<string, string | Error>([
+                ["my-model", new Error(`402 litellm.BadRequestError: DeepseekException - {"error":{"message":"Insufficient Balance"}}`)],
+            ]));
+
+            await expect(gateway.complete(MESSAGES, "my-model")).rejects.toThrow(/Insufficient Balance/);
+            expect(create).toHaveBeenCalledTimes(1);
+        });
+
+        it("still fails over to the next model after an error a retry cannot fix", async () => {
+            const registry = makeRegistry(["model-a", "model-b"]);
+            const gateway = new Gateway(registry as any, undefined, FAST);
+            const create = patchCompletions(gateway, new Map<string, string | Error>([
+                ["model-a", new Error(`401 litellm.AuthenticationError: GroqException - Invalid API Key`)],
+                ["model-b", "response from B"],
+            ]));
+
+            const result = await gateway.completeWithFailover(MESSAGES, ["model-a", "model-b"]);
+            expect(result.message.content).toBe("response from B");
+            expect(create).toHaveBeenCalledTimes(2); // model-a once, model-b once
+        });
     });
 });
 

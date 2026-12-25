@@ -6,7 +6,7 @@ import type { PantheonConfig } from "@pantheon/shared";
 
 const DEFAULTS: PantheonConfig = {
     models: [
-        { id: "llama-smart", provider: "groq", displayName: "Llama 3.3 70B (Smart)" },
+        { id: "llama-smart", provider: "groq", displayName: "GPT-OSS 120B (Groq)" },
         { id: "deepseek-v4-flash", provider: "deepseek", displayName: "DeepSeek V4 Flash" },
         {
             id: "deepseek-v4-pro",

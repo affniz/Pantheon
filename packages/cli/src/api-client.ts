@@ -34,7 +34,7 @@ export type ChatSSEEvent =
     | { event: "tool_permission_required"; data: { toolCallId: string; toolName: string; args: Record<string, unknown>; safety: "safe" | "destructive" } }
     | { event: "tool_result"; data: { toolCallId: string; content: string; isError: boolean } }
     | { event: "done"; data: { sessionId: string; iterations: number; orchestrated?: boolean; planId?: string; consensus?: boolean } }
-    | { event: "error"; data: { message: string } }
+    | { event: "error"; data: { message: string; hint?: string } }
     // v0.6 orchestration events
     | { event: "orchestration_start"; data: { type: string; planId: string; taskCount: number } }
     | { event: "agent_spawned"; data: { type: string; agent: Record<string, unknown> } }

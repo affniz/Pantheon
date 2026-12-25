@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Text } from 'ink';
 import { theme } from './theme.js';
+import { PANTHEON_VERSION } from "@pantheon/shared";
 
 const LOGO_LINES = [
   ' ██████╗  █████╗ ███╗   ██╗████████╗██╗  ██╗███████╗ ██████╗ ███╗   ██╗',
@@ -28,7 +29,7 @@ export function Logo() {
           {line}
         </Text>
       ))}
-      <Text color={theme.colors.textDim}>v0.6.0</Text>
+      <Text color={theme.colors.textDim}>v{PANTHEON_VERSION}</Text>
     </Box>
   );
 }

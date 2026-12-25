@@ -71,9 +71,13 @@ export function StreamingMessage({ text }: StreamingMessageProps) {
         assistant ›
       </Text>
       <Box paddingLeft={2}>
+        {/* The cursor always occupies its cell and blinks by colour. Removing it
+            emptied the line while waiting for the first token, so the line's
+            height toggled and everything below jumped. */}
         <Text color={theme.colors.text}>
           {text}
-          {showCursor ? " █" : ""}
+          {text ? " " : ""}
+          <Text color={showCursor ? theme.colors.accent : theme.colors.textMuted}>█</Text>
         </Text>
       </Box>
     </Box>

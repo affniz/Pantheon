@@ -1,17 +1,20 @@
 model_list:
   - model_name: llama-smart
     litellm_params:
-      model: groq/llama-3.3-70b-versatile
+      model: groq/openai/gpt-oss-120b
+      # A reasoning model: it thinks before answering. Low effort keeps routing
+      # (a one-word answer) and small talk fast, and fits short token limits.
+      reasoning_effort: low
       api_key: os.environ/GROQ_API_KEY
 
   - model_name: deepseek-v4-flash
     litellm_params:
-      model: deepseek/deepseek-chat-v4-0324
+      model: deepseek/deepseek-flash
       api_key: os.environ/DEEPSEEK_API_KEY
 
   - model_name: deepseek-v4-pro
     litellm_params:
-      model: deepseek/deepseek-reasoner-v4-0324
+      model: deepseek/deepseek-v4-pro
       api_key: os.environ/DEEPSEEK_API_KEY
 
   # ── Fallback models (used only when primary fails) ─────────────────────────
@@ -43,11 +46,20 @@ model_list:
 router_settings:
   # If deepseek-v4-pro fails (429 / 5xx), try claude then gpt before erroring
   fallbacks:
+    # Groq's free tier caps every model at 8,000 tokens/minute; an agent turn
+    # (system prompt + tool definitions + repo map) is larger than that, so
+    # requests Groq rejects go to DeepSeek instead.
+    - llama-smart: [deepseek-v4-flash]
     - deepseek-v4-pro: [claude-fallback, gpt-fallback]
     - deepseek-v4-flash: [claude-fallback]
   # Retry on rate limit and server errors
   num_retries: 2
   retry_after: 5
+  # …but not on errors a retry cannot fix (no credit, bad key, unknown model):
+  # they only delay the error by ~20 seconds.
+  retry_policy:
+    BadRequestErrorRetries: 0
+    AuthenticationErrorRetries: 0
 
 general_settings:
   master_key: sk-pantheon-local

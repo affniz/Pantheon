@@ -26,7 +26,15 @@ type Tier = RoutingDecision["tier"];
 const TIER_ORDER: Tier[] = ["general", "simple", "standard", "complex"];
 
 /** A message that is nothing but a greeting, thanks or acknowledgement. */
-const SMALL_TALK = /^(hi|hello|hey|yo|hiya|howdy|good (morning|afternoon|evening|night)|thanks|thank you|thx|ty|ok|okay|cool|great|nice|got it|bye|goodbye|cheers)( there| all| everyone| a lot| so much| again)?[\s!.,?]*$/i;
+const SMALL_TALK = new RegExp(
+    "^(?:(?:hi|hello|hey|yo|hiya|howdy|good (?:morning|afternoon|evening|night)|thanks|thank you|thx|ty|ok|okay|cool|great|nice|got it|bye|goodbye|cheers)" +
+    "(?: there| all| everyone| a lot| so much| again)?" +
+    // Check-ins: "how are you", "how's it going", "what's up", "i'm good, you?"
+    "|how (?:are|r) (?:you|u)(?: doing)?(?: today)?|how(?:'s| is) it going|how are things|what'?s up|sup" +
+    "|(?:i'?m |i am )?(?:good|fine|great|not bad|doing well)(?:,? thanks?(?: you)?)?(?:,? (?:and )?(?:you|u))?" +
+    ")[\\s!.,?]*$",
+    "i",
+);
 
 const CODE_FILE = /\b[\w./-]+\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|c|h|cpp|hpp|cs|swift|sql|sh|ya?ml|json|toml|css|scss|html|vue|svelte)\b/gi;
 const STACK_TRACE = /(^\s+at .+[(:]\d+:\d+\)?$)|(Traceback \(most recent call last\))|(\b\w*(Error|Exception): )/m;
@@ -117,9 +125,11 @@ export class Classifier {
                 const signals = structuralSignals(prompt);
                 span.attributes.structuralFloor = signals.floor;
 
-                // Pure small talk, with no earlier conversation to change its meaning:
-                // no need to spend a model call deciding that "thanks!" is not a refactor.
-                if (signals.smallTalk && contextMessages.length === 0) {
+                // Pure small talk in a conversation that has been nothing but small talk:
+                // no need to spend a model call deciding that "how are you" is not a
+                // refactor. Once the user has asked for real work, a short reply ("yes",
+                // "do it") may mean "go ahead", so it goes to the classifier.
+                if (signals.smallTalk && contextMessages.every((m) => structuralSignals(m.content).smallTalk)) {
                     span.attributes.assignedTier = "general";
                     span.attributes.selectedModelId = this.config.tiers.general;
                     span.attributes.reason = "small talk (no classifier call)";
@@ -139,8 +149,11 @@ export class Classifier {
                             { role: "system", content: systemPrompt },
                             { role: "user", content: userContent },
                         ],
-                        // Room for the optional confidence suffix (e.g. "standard 0.72")
-                        max_tokens: 20,
+                        // The answer is one word and an optional confidence ("standard
+                        // 0.72"), but a reasoning model spends tokens thinking first; with
+                        // 20 it ran out before answering and every prompt became "standard".
+                        // Models that answer directly stop after the first few tokens.
+                        max_tokens: 256,
                         temperature: 0,
                     });
                     raw = response.choices[0]?.message?.content?.trim().toLowerCase() ?? "";
@@ -185,12 +198,22 @@ export class Classifier {
                     }
                 }
 
-                // Normalise tier — if the model goes off-script, default to standard
+                // Normalise tier — if the model goes off-script, default to standard,
+                // and say so: a silent default hid a classifier that never answered.
                 let tier: RoutingDecision["tier"];
+                let unusable = false;
                 if (tierWord.startsWith("general")) tier = "general";
                 else if (tierWord.startsWith("simple")) tier = "simple";
                 else if (tierWord.startsWith("complex")) tier = "complex";
-                else tier = "standard";
+                else if (tierWord.startsWith("standard")) tier = "standard";
+                else {
+                    tier = "standard";
+                    unusable = true;
+                    span.attributes.classifierUnusableAnswer = raw.slice(0, 100);
+                    process.stderr.write(
+                        `[router] classifier ${classifierModel} gave no usable answer (${raw ? JSON.stringify(raw.slice(0, 60)) : "empty"}); routing as standard\n`,
+                    );
+                }
 
                 // Confidence threshold escalation: if confidence is below threshold,
                 // escalate standard → complex (safe escalation, never downgrade from complex)
@@ -209,7 +232,9 @@ export class Classifier {
                 const decision: RoutingDecision = {
                     tier,
                     selectedModelId,
-                    reason: raised
+                    reason: unusable
+                        ? `classifier gave no usable answer — defaulted to ${tier}`
+                        : raised
                         ? `classified as ${modelTier} by ${classifierModel}, raised to ${tier} (${signals.reasons.join(", ")})`
                         : `classified as ${tier} by ${classifierModel} (context depth: ${contextMessages.length})`,
                     ...(confidence !== undefined ? { confidence } : {}),

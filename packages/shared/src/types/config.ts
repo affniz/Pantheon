@@ -114,6 +114,17 @@ export interface PantheonConfig {
     auth?: AuthConfig;
     /** Long-term memory settings (v0.9). */
     memory?: MemoryConfig;
+    /** Codebase map injected into the agent's system prompt. */
+    repoMap?: RepoMapConfig;
+}
+
+export interface RepoMapConfig {
+    /**
+     * Approximate token budget for the map, sent on every agent turn. Default 2000.
+     * The most relevant files get full symbol detail; the rest are listed by path.
+     * Lower it for providers with small per-minute token limits.
+     */
+    maxTokens?: number;
 }
 
 export interface MemoryConfig {

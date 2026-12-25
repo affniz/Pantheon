@@ -103,13 +103,14 @@ describe("Classifier — confidence scoring (v0.8)", () => {
         expect(result.confidence).toBeUndefined();
     });
 
-    it("uses max_tokens of 20 to allow confidence suffix", async () => {
+    it("leaves room for a reasoning model to think before the answer and confidence suffix", async () => {
         mockOpenAI.chat.completions.create.mockResolvedValue({
             choices: [{ message: { content: "simple 0.9" } }],
         });
         await classifier.classify("Quick fix");
         const callArgs = mockOpenAI.chat.completions.create.mock.calls[0][0];
-        expect(callArgs.max_tokens).toBe(20);
+        // 20 was enough for the answer alone; a reasoning model spent it all thinking
+        expect(callArgs.max_tokens).toBeGreaterThanOrEqual(200);
     });
 
     it("uses default threshold of 0.6 when not configured", async () => {

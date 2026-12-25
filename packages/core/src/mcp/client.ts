@@ -11,6 +11,7 @@ import type { StdioTransportConfig } from "./transport-stdio.js";
 import type { SSETransportConfig } from "./transport-sse.js";
 import { StdioTransport } from "./transport-stdio.js";
 import { SSETransport } from "./transport-sse.js";
+import { PANTHEON_VERSION } from "@pantheon/shared";
 
 export type MCPTransportConfig =
     | ({ transport: "stdio" } & StdioTransportConfig)
@@ -77,7 +78,7 @@ export class MCPClient {
                 },
                 clientInfo: {
                     name: "pantheon",
-                    version: "0.7.0",
+                    version: PANTHEON_VERSION,
                 },
             },
         });
