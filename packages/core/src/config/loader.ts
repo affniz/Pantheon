@@ -159,7 +159,7 @@ function sameYaml(text: string, expected: unknown): boolean {
 export interface PantheonCapabilities {
     /** GROQ_API_KEY is set — routing classifier and general Q&A available */
     routingEnabled: boolean;
-    /** DEEPSEEK_API_KEY is set — coding agents and orchestration available */
+    /** DEEPSEEK_API_KEY is set — the default coding and orchestration models are available */
     orchestrationEnabled: boolean;
     /** ANTHROPIC_API_KEY is set — Claude fallback available */
     anthropicFallbackEnabled: boolean;
