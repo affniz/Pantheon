@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 import type { ChatMessage } from "@pantheon/shared";
 import { BACKENDS, useBackend } from "../../db/__tests__/backends.js";
+import { AuthStore } from "../../auth/auth-store.js";
 import { SessionManager } from "../session-manager.js";
 import { SessionSummarizer } from "../summarizer.js";
 import type { Gateway } from "../../gateway/gateway.js";
@@ -34,10 +35,10 @@ describe.each(BACKENDS)("SessionSummarizer [$name]", (backend) => {
 
     /** Create sessions with strictly increasing timestamps so ordering is deterministic. */
     let clock = 0;
-    async function createSession(title: string, messages: ChatMessage[] = []): Promise<string> {
+    async function createSession(title: string, messages: ChatMessage[] = [], userId?: string): Promise<string> {
         vi.useFakeTimers();
         vi.setSystemTime(new Date("2026-05-01T00:00:00.000Z").getTime() + ++clock * 60_000);
-        const id = await sessions.create(title);
+        const id = await sessions.create(title, userId);
         for (const m of messages) await sessions.addMessage(id, m);
         vi.useRealTimers();
         return id;
@@ -172,6 +173,33 @@ describe.each(BACKENDS)("SessionSummarizer [$name]", (backend) => {
             // The last session is already present verbatim; the current one is the live conversation
             expect(ctx).not.toContain("summary of last");
             expect(ctx).not.toContain("summary of current");
+        });
+
+        it("recalls only the user's own and ownerless sessions", async () => {
+            const auth = new AuthStore(getDb());
+            const user = async (name: string) =>
+                (await auth.upsertUser({ email: `${name}@example.com`, provider: "github", providerUserId: name })).id;
+            const [alice, bob] = [await user("alice"), await user("bob")];
+            const summarize = async (id: string, text: string) =>
+                new SessionSummarizer(makeGateway(text).gateway, "m", getDb()).saveForSession(id, CONVERSATION);
+
+            await summarize(await createSession("Before auth", [{ role: "user", content: "o" }]), "summary: ownerless");
+            await summarize(await createSession("Bob old", [{ role: "user", content: "b" }], bob), "summary: bob");
+            await createSession("Bob recent", [{ role: "user", content: "bob raw text" }], bob);
+            // Alice's are the most recent, so without scoping they would fill Bob's prompt
+            await summarize(await createSession("Alice old", [{ role: "user", content: "a" }], alice), "summary: alice");
+            await createSession("Alice recent", [{ role: "user", content: "alice raw text" }], alice);
+            const current = await createSession("current", [], bob);
+
+            const summarizer = new SessionSummarizer(makeGateway().gateway, "m", getDb());
+            const ctx = await summarizer.getEpisodicMemoryContext(current, { userId: bob });
+            expect(ctx).toContain("bob raw text");
+            expect(ctx).toContain("summary: bob");
+            expect(ctx).toContain("summary: ownerless");
+            expect(ctx.toLowerCase()).not.toContain("alice");
+
+            // Without a user (auth off) everything on the machine is one person's
+            expect(await summarizer.getEpisodicMemoryContext(current)).toContain("alice raw text");
         });
 
         it("caps the number of older summaries at summaryLimit", async () => {
