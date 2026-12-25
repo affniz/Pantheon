@@ -102,7 +102,26 @@ export interface AgentConfig {
      * Default: 80,000 characters (~20,000 tokens for typical code content).
      */
     maxContextChars?: number;
+    /**
+     * Aborting it ends the turn: no further model calls or tools are started (a tool
+     * that is already running finishes), and `run()` rejects with TurnInterruptedError.
+     */
+    signal?: AbortSignal;
 }
+
+/** Thrown by `run()` when its signal was aborted. Carries what the turn had done by then. */
+export class TurnInterruptedError extends Error {
+    /** Like AgentTurnResult.messages, without a final answer. Every tool call has its result. */
+    readonly messages: ChatMessage[];
+
+    constructor(reason: unknown, messages: ChatMessage[]) {
+        super(reason instanceof Error ? reason.message : "The turn was stopped.", { cause: reason });
+        this.name = "TurnInterruptedError";
+        this.messages = messages;
+    }
+}
+
+const NOT_RUN = "Not run: the turn was stopped before this tool call.";
 
 export interface AgentTurnResult {
     /** The final assistant text response */
@@ -174,6 +193,9 @@ export class AgentRuntime {
     ): Promise<AgentTurnResult> {
         let systemPromptHash = "";
         let repoMapRefreshes = 0;
+        const signal = this.config.signal;
+        /** Messages produced during this turn (returned as AgentTurnResult.messages). */
+        const transcript: ChatMessage[] = [];
 
         const runFn = async (): Promise<AgentTurnResult> => {
             // Resolve routing once for the entire turn (or reuse the caller's decision)
@@ -226,8 +248,6 @@ export class AgentRuntime {
                 return result;
             };
 
-            /** Messages produced during this turn (returned as AgentTurnResult.messages). */
-            const transcript: ChatMessage[] = [];
             const finish = (response: string, extra: Omit<AgentTurnResult, "response" | "messages" | "usage" | "toolCalls" | "toolResults">): AgentTurnResult => {
                 transcript.push({ role: "assistant", content: response, timestamp: new Date() });
                 return { response, toolCalls: allToolCalls, toolResults: allToolResults, usage, messages: transcript, ...extra };
@@ -266,6 +286,7 @@ export class AgentRuntime {
             const MAX_CONTEXT_CHARS = this.config.maxContextChars ?? 80_000;
 
             while (iterations < this.config.maxIterations) {
+                signal?.throwIfAborted();
                 iterations++;
 
                 // ── Context window pruning ─────────────────────────────────────────
@@ -436,18 +457,20 @@ export class AgentRuntime {
                     this.config.onToolCall?.(toolCall, safety);
 
                     // Check permissions
-                    const permitted = await this.config.permissionManager.check(
+                    const permitted = !signal?.aborted && await this.config.permissionManager.check(
                         toolCall.name,
                         toolCall.arguments,
                         safety
-                    );
+                    ) && !signal?.aborted;
 
                     if (!permitted) {
                         // User denied — tell the LLM
                         const result: ToolResult = {
                             toolCallId: toolCall.id,
                             name: toolCall.name,
-                            content: "Tool call denied by user. Please try a different approach or ask the user for guidance.",
+                            content: signal?.aborted
+                                ? NOT_RUN
+                                : "Tool call denied by user. Please try a different approach or ask the user for guidance.",
                             isError: true,
                         };
                         allToolResults.push(result);
@@ -577,7 +600,10 @@ export class AgentRuntime {
                     span.attributes.modelId = modelId ?? "auto";
                     if (this.config.agentId) span.attributes.agentId = this.config.agentId;
                     if (this.config.agentRole) span.attributes.agentRole = this.config.agentRole;
-                    const result = await runFn();
+                    const result = await runFn().catch((err: unknown) => {
+                        // Whatever failed after the signal, failed because of it
+                        throw signal?.aborted ? new TurnInterruptedError(signal.reason, transcript) : err;
+                    });
                     span.attributes.iterations = result.iterations;
                     span.attributes.toolCallCount = result.toolCalls.length;
                     span.attributes.selectedModelId = result.decision.selectedModelId;

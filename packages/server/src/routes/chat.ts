@@ -9,6 +9,7 @@ import {
     ToolRegistry,
     registerBuiltinTools,
     AgentRuntime,
+    TurnInterruptedError,
     SessionManager,
     SessionSummarizer,
     Orchestrator,
@@ -37,7 +38,7 @@ export const chatRouter = new Hono();
 /**
  * Pending tool permission requests, keyed by toolCallId.
  * Each entry holds the resolver and a timeout handle that auto-denies after
- * PERMISSION_TIMEOUT_MS if the CLI never responds (e.g., disconnected).
+ * PERMISSION_TIMEOUT_MS if the client stays connected but never responds.
  */
 const PERMISSION_TIMEOUT_MS = 60_000;
 const pendingPermissions = new Map<string, { resolve: (decision: PermissionDecision) => void; timer: NodeJS.Timeout }>();
@@ -126,6 +127,11 @@ chatRouter.post("/", async (c) => {
         let semantic: SemanticMemory | undefined;
         const liveUserId = c.get("user")?.id;
 
+        // The client closing the connection (Ctrl+C, a closed terminal) ends the turn.
+        // Without this it ran to completion, spending tokens on an answer nobody sees.
+        const turn = new AbortController();
+        stream.onAbort(() => turn.abort(new Error("The client disconnected before the turn finished.")));
+
         const sendEvent = async (event: string, data: unknown) => {
             // Mirror to the event bus first, so observers (WebSocket feed) still see the
             // activity when the requesting client has disconnected mid-turn.
@@ -168,7 +174,7 @@ chatRouter.post("/", async (c) => {
                     sendEvent("model_fallback", { from, to, reason }).catch(() => {});
                 },
                 // Every usage record of this request is attributed to the session
-                { sessionId: effectiveSessionId },
+                { sessionId: effectiveSessionId, signal: turn.signal },
             );
 
             // Build episodic memory context
@@ -373,6 +379,14 @@ chatRouter.post("/", async (c) => {
                         return new Promise<PermissionDecision>((resolve) => {
                             const toolCallId = `perm_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
+                            // Nobody is left to answer once the client has gone
+                            const giveUp = () => {
+                                clearTimeout(timer);
+                                pendingPermissions.delete(toolCallId);
+                                resolve("deny");
+                            };
+                            turn.signal.addEventListener("abort", giveUp, { once: true });
+
                             const timer = setTimeout(() => {
                                 if (pendingPermissions.has(toolCallId)) {
                                     pendingPermissions.delete(toolCallId);
@@ -384,7 +398,13 @@ chatRouter.post("/", async (c) => {
                             }, PERMISSION_TIMEOUT_MS);
                             timer.unref();
 
-                            pendingPermissions.set(toolCallId, { resolve, timer });
+                            pendingPermissions.set(toolCallId, {
+                                resolve: (decision) => {
+                                    turn.signal.removeEventListener("abort", giveUp);
+                                    resolve(decision);
+                                },
+                                timer,
+                            });
                             sendEvent("tool_permission_required", { toolCallId, toolName, args, safety }).catch(() => {});
                         });
                     },
@@ -434,6 +454,7 @@ chatRouter.post("/", async (c) => {
                         ...(episodicMemory ? { episodicMemory } : {}),
                         ...(repoMapContent ? { repoMap: repoMapContent } : {}),
                         ...(refreshRepoMap ? { refreshRepoMap } : {}),
+                        signal: turn.signal,
                         onEvent: (event: OrchestrationEvent) => {
                             sendEvent(event.type, event).catch(() => {});
                         },
@@ -482,6 +503,7 @@ chatRouter.post("/", async (c) => {
                         maxIterations: 20,
                         sandbox,
                         permissionManager,
+                        signal: turn.signal,
                         sessionId: effectiveSessionId,
                         ...(episodicMemory ? { systemPrompt: episodicMemory } : {}),
                         ...(repoMapContent ? { repoMap: repoMapContent } : {}),
@@ -545,6 +567,13 @@ chatRouter.post("/", async (c) => {
 
             }
         } catch (err) {
+            if (turn.signal.aborted && liveSessionId) {
+                process.stderr.write(`[chat] stopped: client disconnected (session ${liveSessionId})\n`);
+                await saveInterruptedTurn(liveSessionId, err instanceof TurnInterruptedError ? err.messages : []);
+                // Not for the client, which is gone, but for observers of the live feed
+                await sendEvent("error", { message: "Stopped: the client disconnected." });
+                return;
+            }
             // The client gets one readable sentence and a hint; the full provider
             // error (with every fallback LiteLLM tried) goes to the server log.
             process.stderr.write(`[chat] request failed: ${err instanceof Error ? err.message : String(err)}\n`);
@@ -582,6 +611,25 @@ chatRouter.post("/respond", async (c) => {
     entry.resolve(decision);
     return c.json({ ok: true });
 });
+
+/**
+ * Store what a stopped turn had done, so that resuming the session does not start
+ * from the belief that nothing happened.
+ */
+async function saveInterruptedTurn(sessionId: string, messages: ChatMessage[]): Promise<void> {
+    const sm = new SessionManager();
+    const note: ChatMessage = {
+        role: "assistant",
+        content: "[This turn was stopped before it finished. Changes already made to files remain in place.]",
+        timestamp: new Date(),
+    };
+    try {
+        for (const message of [...messages, note]) await sm.addMessage(sessionId, forStorage(message));
+    } catch (e) {
+        // e.g. the session was deleted meanwhile
+        process.stderr.write(`[chat] could not store the stopped turn: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+}
 
 /** Tool output kept per result when a turn is stored; the head is what later turns need. */
 const MAX_STORED_TOOL_OUTPUT = 4000;
