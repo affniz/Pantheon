@@ -258,6 +258,23 @@ describe("Classifier — robustness", () => {
         expect(followUp.tier).toBe("complex");
     });
 
+    it("keeps answering small talk without the model while the conversation is only small talk", async () => {
+        const { Classifier } = await import("../classifier.js");
+        const { create, client, config } = make();
+        const decision = await new Classifier(client, config).classify("how are you", [{ role: "user", content: "hi" }]);
+        expect(decision).toMatchObject({ tier: "general", selectedModelId: "small" });
+        expect(create).not.toHaveBeenCalled();
+    });
+
+    it("says so when the classifier returns no usable answer (e.g. a reasoning model out of tokens)", async () => {
+        const { Classifier } = await import("../classifier.js");
+        const { create, client, config } = make();
+        create.mockResolvedValue(reply(""));
+        const decision = await new Classifier(client, config).classify("explain event loops");
+        expect(decision.tier).toBe("standard");
+        expect(decision.reason).toBe("classifier gave no usable answer — defaulted to standard");
+    });
+
     it("never routes below the structural floor, and says why", async () => {
         const { Classifier } = await import("../classifier.js");
         const { create, client, config } = make();

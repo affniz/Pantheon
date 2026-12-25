@@ -4,6 +4,8 @@ export { ModelRegistry } from "./registry/model-registry.js";
 export { Gateway } from "./gateway/gateway.js";
 export type { ModelFallbackCallback, GatewayOptions, CompleteOptions } from "./gateway/gateway.js";
 export { Classifier, structuralSignals } from "./router/classifier.js";
+export { describeModelError } from "./gateway/errors.js";
+export type { DescribedError } from "./gateway/errors.js";
 export { CostTracker } from "./cost/tracker.js";
 export { Sandbox, splitShellCommand } from "./sandbox/sandbox.js";
 export { HostExecutor, DockerExecutor, filterEnv } from "./sandbox/executor.js";
@@ -14,7 +16,8 @@ export type { PermissionDecision, PermissionCallback } from "./sandbox/permissio
 export { ToolRegistry } from "./tools/tool-registry.js";
 export type { Tool, OpenAITool } from "./tools/tool-registry.js";
 export { registerBuiltinTools, editFileTool, grepTool } from "./tools/builtin/index.js";
-export { buildRepoMap } from "./tools/repo-map/index.js";
+export { buildRepoMap, DEFAULT_REPO_MAP_MAX_TOKENS } from "./tools/repo-map/index.js";
+export type { RepoMapOptions } from "./tools/repo-map/index.js";
 
 export { AgentRuntime, hashPrompt } from "./agent/agent-runtime.js";
 export type { AgentConfig, AgentTurnResult, AgentRunOptions } from "./agent/agent-runtime.js";

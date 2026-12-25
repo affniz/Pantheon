@@ -76,4 +76,92 @@ describe("buildRepoMap", () => {
         const map = await buildRepoMap(tmpDir);
         expect(map).not.toContain("compiled");
     });
+
+    describe("token budget and ranking", () => {
+        /** A project of `n` modules, each exporting a few functions. */
+        function writeModules(n: number): void {
+            fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+            for (let i = 0; i < n; i++) {
+                fs.writeFileSync(
+                    path.join(tmpDir, "src", `module${i}.ts`),
+                    `export function alpha${i}(input: string, count: number): string { return input; }\n` +
+                    `export function beta${i}(flag: boolean): void {}\n` +
+                    `export interface Options${i} { name: string; size: number; enabled?: boolean }\n`,
+                    "utf-8",
+                );
+            }
+        }
+        const approxTokens = (s: string) => Math.ceil(s.length / 4);
+
+        it("returns the complete map when it fits the budget", async () => {
+            writeModules(3);
+            const map = await buildRepoMap(tmpDir, { maxTokens: 2000 });
+            expect(map).toContain("Codebase map (3 files):");
+            expect(map).toContain("fn alpha2(input: string, count: number): string");
+            expect(map).not.toContain("Other files:");
+        });
+
+        it("stays within the budget for a large project and lists the rest by path", async () => {
+            writeModules(120);
+            const map = await buildRepoMap(tmpDir, { maxTokens: 600 });
+            expect(approxTokens(map)).toBeLessThanOrEqual(600);
+            expect(map).toMatch(/exported symbols for the \d+ most relevant, paths only for the rest/);
+            expect(map).toContain("Other files:");
+            expect(map).toMatch(/src\/: .*module\d+\.ts/);
+        });
+
+        it("gives files the request mentions full detail first", async () => {
+            writeModules(120);
+            fs.writeFileSync(
+                path.join(tmpDir, "src", "invoice-renderer.ts"),
+                "export function renderInvoice(id: string): string { return id; }\n",
+                "utf-8",
+            );
+            const map = await buildRepoMap(tmpDir, { maxTokens: 400, query: "the invoice renderer prints the wrong total" });
+            const firstSection = map.split("\n\n")[1];
+            expect(firstSection).toContain("src/invoice-renderer.ts");
+            expect(firstSection).toContain("fn renderInvoice(id: string): string");
+        });
+
+        it("ranks test files below source files", async () => {
+            fs.mkdirSync(path.join(tmpDir, "__tests__"));
+            fs.writeFileSync(path.join(tmpDir, "__tests__", "parser.test.ts"), "export const parserCases = [];\n", "utf-8");
+            fs.writeFileSync(path.join(tmpDir, "parser.ts"), "export function parse(text: string): string[] { return []; }\n", "utf-8");
+            const map = await buildRepoMap(tmpDir, { query: "parser" });
+            expect(map.indexOf("parser.ts\n")).toBeLessThan(map.indexOf("parser.test.ts"));
+        });
+
+        it("writes destructured parameters on one line", async () => {
+            fs.writeFileSync(
+                path.join(tmpDir, "view.tsx"),
+                "export function View({\n  title,\n  body,\n}: { title: string; body: string }) { return null; }\n",
+                "utf-8",
+            );
+            const map = await buildRepoMap(tmpDir);
+            expect(map).toContain("fn View({…}: { title: string; body: string })");
+        });
+
+        it("picks up an edited file on the next build", async () => {
+            const file = path.join(tmpDir, "service.ts");
+            fs.writeFileSync(file, "export function oldName(): void {}\n", "utf-8");
+            expect(await buildRepoMap(tmpDir)).toContain("oldName");
+
+            fs.writeFileSync(file, "export function renamedFunction(): void {}\n", "utf-8");
+            // Make sure the modification time differs even on coarse-grained filesystems
+            const later = new Date(Date.now() + 5000);
+            fs.utimesSync(file, later, later);
+
+            const map = await buildRepoMap(tmpDir);
+            expect(map).toContain("renamedFunction");
+            expect(map).not.toContain("oldName");
+        });
+
+        it("drops a deleted file", async () => {
+            fs.writeFileSync(path.join(tmpDir, "keep.ts"), "export const kept = 1;\n", "utf-8");
+            fs.writeFileSync(path.join(tmpDir, "gone.ts"), "export const removed = 1;\n", "utf-8");
+            expect(await buildRepoMap(tmpDir)).toContain("removed");
+            fs.rmSync(path.join(tmpDir, "gone.ts"));
+            expect(await buildRepoMap(tmpDir)).not.toContain("removed");
+        });
+    });
 });

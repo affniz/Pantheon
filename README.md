@@ -644,7 +644,7 @@ Pantheon uses **role-based model assignment** — models are matched to roles, n
 
 | ID | Model | Tier | Role |
 |:---|:------|:-----|:-----|
-| `llama-smart` | Llama 3.3 70B Versatile (Groq) | `general` | Routing classifier, general Q&A |
+| `llama-smart` | GPT-OSS 120B (Groq; the alias predates the switch from Llama 3.3, which Groq retired) | `general` | Routing classifier, general Q&A |
 | `deepseek-v4-flash` | DeepSeek Chat V4 (0324) | `simple` / `standard` | Simple & moderate coding tasks |
 | `deepseek-v4-pro` | DeepSeek Reasoner V4 (0324) | `complex` | Complex coding + all orchestration agents |
 

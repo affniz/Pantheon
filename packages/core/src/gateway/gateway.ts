@@ -5,6 +5,7 @@ import type { OpenAITool } from "../tools/tool-registry.js";
 import { Classifier } from "../router/classifier.js";
 import { CostTracker } from "../cost/tracker.js";
 import { Tracer } from "../tracing/tracer.js";
+import { permanentFailure } from "./errors.js";
 
 /** Fallback models tried, in order, after the complex-tier model when no chain is configured. */
 const DEFAULT_FALLBACK_MODELS = ["claude-fallback", "gpt-fallback"] as const;
@@ -471,9 +472,16 @@ export class Gateway {
                         break; // success
                     } catch (err) {
                         if (err instanceof PartialStreamError) throw err; // never retry over streamed text
+                        // No credit, a bad key, an unknown model: the same request fails
+                        // the same way, and each retry also re-runs LiteLLM's fallbacks.
+                        const permanent = permanentFailure(err);
+                        if (permanent && permanent !== "too-large") throw err;
                         lastError = err;
                         const msg = err instanceof Error ? err.message : String(err);
                         process.stderr.write(`[gateway] attempt ${attempt} failed: ${msg}\n`);
+                        // Too large: retrying is pointless, but the text-only request
+                        // below is smaller (no tool definitions) and may fit.
+                        if (permanent === "too-large") break;
                         if (attempt < MAX_ATTEMPTS && this.retryBaseDelayMs > 0) {
                             // Small linear backoff before retry
                             await new Promise((r) => setTimeout(r, this.retryBaseDelayMs * attempt));

@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useRef, useCallback, useEffect } from "react";
 import { render, Box, useInput } from "ink";
 import chalk from "chalk";
-import { ensureServerRunning, getServerUrl } from "../server-manager.js";
+import os from "node:os";
+import { ensureServerRunning, getServerUrl, getServerLogPath } from "../server-manager.js";
 import { PantheonApiClient } from "../api-client.js";
 import type { PermissionDecision } from "@pantheon/core";
+import { PANTHEON_VERSION } from "@pantheon/shared";
 import type { ChatMessage, RoutingDecision, ToolCall, ToolResult } from "@pantheon/shared";
 import { Message, StreamingMessage } from "../ui/message.js";
 import { InputBox } from "../ui/input-box.js";
@@ -212,7 +214,10 @@ function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, bud
                         break;
 
                     case "error":
-                        accumulatedText = `Error: ${evt.data.message}`;
+                        accumulatedText =
+                            `✗ ${evt.data.message}` +
+                            (evt.data.hint ? `\n  ${evt.data.hint}` : "") +
+                            `\n  Full error: ${getServerLogPath().replace(os.homedir(), "~")}`;
                         setStreamedText(accumulatedText);
                         break;
 
@@ -466,7 +471,7 @@ export async function chatCommand(
     for (const [line, color] of LOGO_LINES) {
         console.log(chalk.hex(color)(line));
     }
-    console.log(chalk.hex("#6B7280")("                              v0.8.0"));
+    console.log(chalk.hex("#6B7280")(`                              v${PANTHEON_VERSION}`));
     console.log("");
 
     if (resume) {

@@ -21,6 +21,8 @@ import {
     ABStore,
     QualityJudge,
     eventBus,
+    structuralSignals,
+    describeModelError,
 } from "@pantheon/core";
 import type { ABResolution, PermissionDecision, SemanticMemory } from "@pantheon/core";
 import { scopeUserId } from "../middleware/auth.js";
@@ -194,15 +196,22 @@ chatRouter.post("/", async (c) => {
                 }
             }
 
-            if (noTools) {
-                // Pure chat mode — stream directly
-                // Memory context (episodic + semantic) goes in as a system message; this
-                // path used to ignore it entirely.
+            /**
+             * Plain streamed reply: no tools, no repo map, no agent loop. Memory context
+             * (episodic + semantic) goes in as a system message. Used for --no-tools and
+             * for small talk, which needs none of the agent's ~10k tokens of tool
+             * definitions and codebase map (enough on its own to exceed a free-tier
+             * provider's per-minute token limit).
+             */
+            const streamPlainReply = async (decided?: RoutingDecision): Promise<void> => {
                 const withMemory: ChatMessage[] = episodicMemory
                     ? [{ role: "system", content: episodicMemory }, ...messages]
                     : messages;
-                const { generator, decision } = await gatewayWithFallback.stream(withMemory, model);
-                await sendEvent("routing", decision);
+                const { generator, decision } = await gatewayWithFallback.stream(
+                    withMemory,
+                    decided ? decided.selectedModelId : model,
+                );
+                await sendEvent("routing", decided ?? decision);
 
                 let accumulated = "";
                 for await (const chunk of generator) {
@@ -214,6 +223,10 @@ chatRouter.post("/", async (c) => {
                 await sm.addMessage(effectiveSessionId, assistantMsg);
 
                 await sendEvent("done", { sessionId: effectiveSessionId, iterations: 1 });
+            };
+
+            if (noTools) {
+                await streamPlainReply();
             } else {
                 // ── v0.8: Consensus path ──────────────────────────────────────
                 const cfg = loadConfig();
@@ -286,6 +299,21 @@ chatRouter.post("/", async (c) => {
                     }
                 }
 
+                // Small talk ("hi", "how are you") in a conversation that has been only
+                // small talk gets a plain reply. Anything that pins behaviour — a chosen
+                // model, an A/B arm, forced orchestration — still goes through the agent.
+                const isSmallTalk =
+                    !model &&
+                    !abResolution &&
+                    orchestrate !== true &&
+                    messages
+                        .filter((m) => m.role === "user")
+                        .every((m) => structuralSignals(m.content).smallTalk);
+                if (isSmallTalk) {
+                    await streamPlainReply(routingDecision);
+                    return;
+                }
+
                 // Determine if we should use multi-agent orchestration
                 let useOrchestration = false;
 
@@ -322,10 +350,16 @@ chatRouter.post("/", async (c) => {
 
                 // Build codebase map at session start — injected into agent system prompt
                 // as a ## Codebase Map section. Gives agents structural awareness without
-                // any listDirectory/readFile exploration loops.
+                // any listDirectory/readFile exploration loops. Held to a token budget and
+                // ranked by this prompt. General-tier turns (questions, explanations) get
+                // none: it is most of an agent turn's tokens, and the agent can still
+                // search the project if the question turns out to need it.
+                const wantsRepoMap = useOrchestration || routingDecision.tier !== "general";
+                const repoMapOptions = { query: prompt.trim(), ...(cfg.repoMap?.maxTokens ? { maxTokens: cfg.repoMap.maxTokens } : {}) };
+                const refreshRepoMap = wantsRepoMap ? () => buildRepoMap(projectDir, repoMapOptions) : undefined;
                 let repoMapContent: string | undefined;
                 try {
-                    repoMapContent = await buildRepoMap(projectDir);
+                    if (wantsRepoMap) repoMapContent = await buildRepoMap(projectDir, repoMapOptions);
                 } catch (e) {
                     process.stderr.write(
                         `[chat] repo map build failed (non-fatal): ${e instanceof Error ? e.message : String(e)}\n`,
@@ -397,7 +431,7 @@ chatRouter.post("/", async (c) => {
                         maxSubTasks: Math.min(6, Math.max(1, maxSubTasks)),
                         ...(episodicMemory ? { episodicMemory } : {}),
                         ...(repoMapContent ? { repoMap: repoMapContent } : {}),
-                        refreshRepoMap: () => buildRepoMap(projectDir),
+                        ...(refreshRepoMap ? { refreshRepoMap } : {}),
                         onEvent: (event: OrchestrationEvent) => {
                             sendEvent(event.type, event).catch(() => {});
                         },
@@ -450,7 +484,7 @@ chatRouter.post("/", async (c) => {
                         ...(episodicMemory ? { systemPrompt: episodicMemory } : {}),
                         ...(repoMapContent ? { repoMap: repoMapContent } : {}),
                         // Rebuilt mid-turn whenever the agent writes a source file
-                        refreshRepoMap: () => buildRepoMap(projectDir),
+                        ...(refreshRepoMap ? { refreshRepoMap } : {}),
                         onToolCall,
                         onToolResult,
                         onText,
@@ -509,8 +543,11 @@ chatRouter.post("/", async (c) => {
 
             }
         } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            await sendEvent("error", { message });
+            // The client gets one readable sentence and a hint; the full provider
+            // error (with every fallback LiteLLM tried) goes to the server log.
+            process.stderr.write(`[chat] request failed: ${err instanceof Error ? err.message : String(err)}\n`);
+            const { message, hint } = describeModelError(err);
+            await sendEvent("error", { message, ...(hint ? { hint } : {}) });
         } finally {
             // Index this turn's messages for future retrieval, off the request path.
             if (semantic && liveSessionId) {

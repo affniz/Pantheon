@@ -72,7 +72,7 @@ async function checkGateway(): Promise<CheckResult> {
     const gatewayUrl = process.env["LITELLM_BASE_URL"] ?? "http://localhost:4000";
     const start = Date.now();
     try {
-        const res = await fetch(gatewayUrl + "/health", { signal: AbortSignal.timeout(5000) });
+        const res = await fetch(gatewayUrl + "/health/liveliness", { signal: AbortSignal.timeout(5000) });
         const ms = Date.now() - start;
         return {
             label: "LiteLLM gateway",
