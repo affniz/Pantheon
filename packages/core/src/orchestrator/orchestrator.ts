@@ -442,6 +442,11 @@ export class Orchestrator {
                 error: "Cancelled: dependency not met",
             }));
 
+        const store = new OrchestrationStore();
+        for (const task of cancelledTasks) {
+            await store.updateSubTask(task.id, { status: "cancelled", error: task.error });
+        }
+
         return [...results, ...cancelledTasks];
     }
 
@@ -547,6 +552,10 @@ export class Orchestrator {
     /**
      * Topological sort of tasks by dependency graph.
      * Produces execution "waves" — all tasks in a wave can run in parallel.
+     *
+     * When the planner made tasks depend on each other in a circle, one of them has
+     * to go first: it runs without the dependencies that cannot be met, and the rest
+     * follow in their normal order.
      */
     private topologicalSort(tasks: SubTask[]): SubTask[][] {
         const taskMap = new Map(tasks.map((t) => [t.id, t]));
@@ -565,12 +574,19 @@ export class Orchestrator {
             }
 
             if (wave.length === 0) {
-                process.stderr.write(
-                    `[orchestrator] breaking dependency cycle: ${[...remaining].join(", ")}\n`,
-                );
-                const forced = [...remaining].map((id) => taskMap.get(id)!);
-                waves.push(forced);
-                break;
+                // Every remaining task waits for another. Following unmet dependencies
+                // must revisit a task, and that one is on the cycle — unlike tasks that
+                // merely wait for it, which should not be the ones to jump the queue.
+                const visited = new Set<string>();
+                let task = taskMap.get([...remaining][0]!)!;
+                while (!visited.has(task.id)) {
+                    visited.add(task.id);
+                    const next = task.dependencies.find((dep) => remaining.has(dep));
+                    if (next === undefined) break; // waits only for a task that does not exist
+                    task = taskMap.get(next)!;
+                }
+                process.stderr.write(`[orchestrator] breaking dependency cycle at ${task.id}\n`);
+                wave.push({ ...task, dependencies: task.dependencies.filter((dep) => completed.has(dep)) });
             }
 
             waves.push(wave);

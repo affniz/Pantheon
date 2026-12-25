@@ -130,6 +130,15 @@ describe("ReviewerAgent", () => {
         expect(result.feedback).toMatch(/1\/2 tasks completed/);
     });
 
+    it("does not count cancelled tasks as completed", async () => {
+        seedSession("test-session");
+        const agent = new ReviewerAgent(makeConfig(makeMockGateway("Nothing was done.")));
+        const cancelled = [makeCompletedTask({ status: "cancelled" }), makeCompletedTask({ id: "task-2", status: "cancelled" })];
+        const result = await agent.review(makePlan(), cancelled, { passed: true, ran: false, notes: [], failures: "" });
+        expect(result.approved).toBe(false);
+        expect(result.feedback).toBe("0/2 tasks completed");
+    });
+
     it("persists an agent_node row with role reviewer", async () => {
         seedSession("test-session");
         const gateway = makeMockGateway("Synthesis complete.");
