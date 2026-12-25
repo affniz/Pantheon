@@ -13,7 +13,7 @@ Guidelines:
 - If any results are incorrect or incomplete, note the issues clearly
 - Synthesize all results into a single, well-structured response that directly addresses the user original request
 - Do NOT include meta-commentary about the review process itself just provide the final answer
-- If some tasks failed, work with what succeeded and note what could not be completed
+- If some tasks failed or were cancelled, work with what succeeded and note what could not be completed
 - If verification checks (TypeScript compilation or tests) failed, include the failure details in your response so the user can take action`;
 
 export interface ReviewerConfig {
@@ -128,15 +128,16 @@ export class ReviewerAgent {
                     this.config.onText ? { onToken: this.config.onText } : {},
                 );
 
-                const failedCount = completedTasks.filter((t) => t.status === "failed").length;
-                const approved = failedCount === 0 && verificationPassed;
+                // Cancelled tasks did not happen either: only "completed" counts
+                const doneCount = completedTasks.filter((t) => t.status === "completed").length;
+                const allDone = doneCount === completedTasks.length;
+                const approved = allDone && verificationPassed;
 
-                const parts: string[] = [];
-                if (failedCount === 0) {
-                    parts.push("All " + completedTasks.length + " tasks completed");
-                } else {
-                    parts.push((completedTasks.length - failedCount) + "/" + completedTasks.length + " tasks completed");
-                }
+                const parts: string[] = [
+                    allDone
+                        ? "All " + completedTasks.length + " tasks completed"
+                        : doneCount + "/" + completedTasks.length + " tasks completed",
+                ];
                 if (!verificationPassed) parts.push("verification failed (see response)");
                 const feedback = parts.join("; ");
 
