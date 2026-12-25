@@ -67,7 +67,7 @@ The agent uses a ReAct (observe → think → act) loop. Built-in tools:
 
 | Tool | Safety | What it does |
 |:-----|:-------|:-------------|
-| `read_file` | safe | Read any file within the project root |
+| `read_file` | safe | Read any file within the project root (asks first for files that usually hold credentials) |
 | `write_file` | destructive | Create a new file (for new files only) |
 | `edit_file` | destructive | Targeted substring replacement in an existing file — no full rewrites |
 | `list_directory` | safe | List directory contents |
@@ -111,7 +111,7 @@ Arguments are restricted where a command could otherwise run a program or write 
 
 > **What this is and is not.** The allowlist controls which programs a model may start. It does not make `npm test`, `node script.js` or `make` safe — those run the project's own code with the server's privileges, by design. On your own machine that is the same trust you extend to the project anyway. For a server other people can reach, use isolated execution (below); the server prints a warning at start-up if it is exposed while running commands on the host.
 
-**Permission model:** safe tool calls (read-only, `grep`) are auto-allowed on first use. Destructive operations require explicit approval in the TUI.
+**Permission model:** safe tool calls (read-only, `grep`) are auto-allowed on first use, except on files that usually hold credentials (`.env`, private keys, `.npmrc`, `.ssh/`, …): their contents would go to the model provider, so `read_file` and `grep` ask every time, and wider searches leave them out. Destructive operations require explicit approval in the TUI.
 
 **Isolated execution (v0.9).** By default shell commands run as processes of the Pantheon server, with credentials stripped from their environment. That is appropriate for one person on their own machine. When other people can reach the server, run commands in throw-away containers instead:
 
