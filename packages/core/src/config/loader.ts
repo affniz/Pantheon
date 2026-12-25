@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import yaml from "js-yaml";
 import type { PantheonConfig } from "@pantheon/shared";
 
@@ -107,13 +108,50 @@ export function loadConfig(): PantheonConfig {
     };
 }
 
-export function saveConfig(config: PantheonConfig, global = false): void {
-    const dir = global
-        ? path.join(os.homedir(), ".pantheon")
-        : path.join(process.cwd(), ".pantheon");
+/** Config files can hold secrets (gateway key, OAuth client secrets): owner-only, also when the file already existed. */
+function writeConfigFile(file: string, content: string): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content, { encoding: "utf-8", mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+}
 
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "config.yml"), yaml.dump(config), "utf-8");
+/**
+ * Write a whole configuration. Gateway settings that merely repeat the environment
+ * or the defaults are left out: `loadConfig()` merges them in, and saving them would
+ * copy LITELLM_MASTER_KEY into the file and pin it there after the variable changes.
+ */
+export function saveConfig(config: PantheonConfig, global = false): void {
+    const { gateway, ...rest } = config;
+    const inherited = gatewayDefaults() as unknown as Record<string, unknown>;
+    const own = Object.fromEntries(Object.entries(gateway).filter(([key, value]) => value !== inherited[key]));
+    const dir = path.join(global ? os.homedir() : process.cwd(), ".pantheon");
+    writeConfigFile(path.join(dir, "config.yml"), yaml.dump({ ...rest, ...(Object.keys(own).length > 0 ? { gateway: own } : {}) }));
+}
+
+/**
+ * Set `defaultModel` in the config file in use (the project's, else the global one),
+ * creating the global one if there is none. Only that line changes: the rest of a
+ * hand-written file, comments included, stays as it is.
+ */
+export function saveDefaultModel(id: string): void {
+    const file = findConfigPath() ?? path.join(os.homedir(), ".pantheon", "config.yml");
+    const current = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "";
+    const line = `defaultModel: ${JSON.stringify(id)}`; // a JSON string is a valid YAML scalar
+
+    let updated = /^defaultModel:.*$/m.test(current)
+        ? current.replace(/^defaultModel:.*$/m, () => line)
+        : current + (current === "" || current.endsWith("\n") ? "" : "\n") + line + "\n";
+    const expected = { ...(yaml.load(current) as object | null | undefined), defaultModel: id };
+    if (!sameYaml(updated, expected)) updated = yaml.dump(expected); // unusual layout: rewrite instead
+    writeConfigFile(file, updated);
+}
+
+function sameYaml(text: string, expected: unknown): boolean {
+    try {
+        return isDeepStrictEqual(yaml.load(text), expected);
+    } catch {
+        return false;
+    }
 }
 
 // ─── Capabilities ─────────────────────────────────────────────────────────────
