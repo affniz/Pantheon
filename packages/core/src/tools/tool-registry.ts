@@ -8,6 +8,11 @@ import type { Sandbox } from "../sandbox/sandbox.js";
 export interface Tool {
     definition: ToolDefinition;
     execute: (args: Record<string, unknown>, sandbox: Sandbox) => Promise<string>;
+    /**
+     * Safety of one particular call, when it depends on the arguments. A call rated
+     * "destructive" always asks the user. Defaults to `definition.safety`.
+     */
+    safetyFor?: (args: Record<string, unknown>, sandbox: Sandbox) => ToolDefinition["safety"];
 }
 
 /** OpenAI-compatible tool format for the chat completions API */

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import * as path from "node:path";
 import type { Tool } from "../tool-registry.js";
 import type { Sandbox } from "../../sandbox/sandbox.js";
+import { SENSITIVE_GLOBS, isSensitivePath } from "../../sandbox/sensitive-paths.js";
 
 export const grepTool: Tool = {
     definition: {
@@ -45,6 +46,9 @@ export const grepTool: Tool = {
         // safe: auto-approved, no permission gate, never goes through the shell allowlist
         safety: "safe",
     },
+
+    // Searching inside .env, a key file or ~/.ssh-like directory: ask every time
+    safetyFor: (args, sandbox) => (isSensitivePath(args["path"], sandbox) ? "destructive" : "safe"),
 
     async execute(args: Record<string, unknown>, sandbox: Sandbox): Promise<string> {
         const pattern = args["pattern"];
@@ -93,6 +97,12 @@ export const grepTool: Tool = {
 
         if (fileGlob) {
             rgArgs.push("--glob", fileGlob);
+        }
+
+        // A search that was not aimed at a credentials file (which asks first) must not
+        // return lines from one, whatever fileGlob says. Later globs win.
+        if (!isSensitivePath(searchPath, sandbox)) {
+            for (const glob of SENSITIVE_GLOBS) rgArgs.push("--iglob", `!${glob}`);
         }
 
         rgArgs.push("--", pattern, rgTarget);

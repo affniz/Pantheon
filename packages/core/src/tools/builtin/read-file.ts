@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import type { Tool } from "../tool-registry.js";
 import type { Sandbox } from "../../sandbox/sandbox.js";
+import { isSensitivePath } from "../../sandbox/sensitive-paths.js";
 
 export const readFileTool: Tool = {
     definition: {
@@ -27,6 +28,9 @@ export const readFileTool: Tool = {
         },
         safety: "safe",
     },
+
+    // .env, private keys and the like: ask every time
+    safetyFor: (args, sandbox) => (isSensitivePath(args["path"], sandbox) ? "destructive" : "safe"),
 
     async execute(args: Record<string, unknown>, sandbox: Sandbox): Promise<string> {
         const filePath = args["path"];

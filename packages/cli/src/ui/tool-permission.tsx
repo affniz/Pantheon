@@ -52,13 +52,15 @@ export function ToolPermission({
 
     if (answered) return null;
 
-    const argsPreview = formatArgsShort(args);
+    // Reads only ask like this for files that usually hold credentials
+    const isRead = toolName === "read_file" || toolName === "grep";
+    const argsPreview = isRead && typeof args["path"] === "string" ? args["path"] : formatArgsShort(args);
 
     if (safety === "destructive") {
         return (
             <Box flexDirection="column" marginLeft={4}>
                 <Text>
-                    <Text color={theme.colors.warning}>⚠ Destructive operation</Text>
+                    <Text color={theme.colors.warning}>⚠ {isRead ? "May contain secrets, which the model provider would see" : "Destructive operation"}</Text>
                     <Text color={theme.colors.textDim}>{" — "}</Text>
                     <Text color={theme.colors.text}>{toolName}</Text>
                     <Text color={theme.colors.textDim}>

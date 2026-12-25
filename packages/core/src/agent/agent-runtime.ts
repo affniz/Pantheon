@@ -430,7 +430,7 @@ export class AgentRuntime {
                         continue;
                     }
 
-                    const safety = tool.definition.safety;
+                    const safety = tool.safetyFor?.(toolCall.arguments, this.config.sandbox) ?? tool.definition.safety;
 
                     // Notify UI about the tool call
                     this.config.onToolCall?.(toolCall, safety);

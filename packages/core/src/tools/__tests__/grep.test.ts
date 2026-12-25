@@ -36,6 +36,29 @@ describe("grep tool", () => {
         expect(result).toMatch(/Error:.*pattern.*must be a non-empty string/);
     });
 
+    it("asks before searching a credentials file, and leaves them out of wider searches", async () => {
+        const secret = "TOKEN=needle-secret\n";
+        fs.mkdirSync(path.join(tmpDir, ".aws"));
+        for (const f of [".env", ".env.local", "server.PEM", "credentials.json", ".aws/config"]) fs.writeFileSync(path.join(tmpDir, f), secret);
+        fs.writeFileSync(path.join(tmpDir, "app.ts"), "const needle = 1;\n");
+        fs.writeFileSync(path.join(tmpDir, "keyboard.json"), '{"needle": 1}\n');
+
+        expect(grepTool.safetyFor!({ pattern: "x", path: ".env" }, sandbox)).toBe("destructive");
+        expect(grepTool.safetyFor!({ pattern: "x", path: ".aws" }, sandbox)).toBe("destructive");
+        expect(grepTool.safetyFor!({ pattern: "x" }, sandbox)).toBe("safe");
+        if (!rgAvailable) return;
+
+        for (const fileGlob of [undefined, ".env*", "**/.env", "*", ".aws/**", "*.PEM"]) {
+            const result = await grepTool.execute({ pattern: "needle", ...(fileGlob ? { fileGlob } : {}) }, sandbox);
+            expect(result, String(fileGlob)).not.toContain("needle-secret");
+        }
+        const all = await grepTool.execute({ pattern: "needle" }, sandbox);
+        expect(all).toContain("app.ts");
+        expect(all).toContain("keyboard.json");
+        // Once approved, a search aimed at the file does look inside it
+        expect(await grepTool.execute({ pattern: "needle", path: ".env" }, sandbox)).toContain("needle-secret");
+    });
+
     it("finds a pattern in a real file", async () => {
         if (!rgAvailable) return;
         const src = "export function hello() { return 42; }\n";
