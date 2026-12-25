@@ -10,6 +10,7 @@ import type { ToolRegistry } from "../tools/tool-registry.js";
 import type { Sandbox } from "../sandbox/sandbox.js";
 import type { PermissionManager } from "../sandbox/permission-manager.js";
 import { createHash } from "node:crypto";
+import { permanentFailure } from "../gateway/errors.js";
 import { Tracer } from "../tracing/tracer.js";
 
 /** Source files whose changes can alter the repo map (it indexes exported TS/JS symbols). */
@@ -373,24 +374,28 @@ export class AgentRuntime {
                     );
                     message = result.message;
                 } catch (apiError) {
-                    // The LLM generated a malformed/hallucinated tool call that the API rejected.
-                    // Inject the error as role:"tool" with a synthetic toolCallId so the
-                    // conversation history stays semantically correct (not as role:"user").
+                    // Nothing done yet, or a failure the next request will hit as well (no
+                    // credit, bad key, …): report it instead of asking the model again.
+                    const nothingToReport = transcript.length === 0 && !textEmitted;
+                    if (nothingToReport || permanentFailure(apiError)) throw apiError;
+
+                    // Work was done before the model call failed. Ask once, without tools,
+                    // for an account of it. This has to be a user message: a tool message
+                    // that answers no tool call is itself rejected by the provider.
                     const errMsg = apiError instanceof Error ? apiError.message : String(apiError);
-                    const syntheticId = `api_error_${Date.now()}`;
                     workingMessages.push({
-                        role: "tool",
+                        role: "user",
                         content:
-                            `API error: ${errMsg}. ` +
-                            "Please summarize what you accomplished so far and provide a final response without calling any more tools.",
-                        toolCallId: syntheticId,
+                            `[Automatic message] The last model request failed (${errMsg.slice(0, 500)}), so the turn has to end here. ` +
+                            "Without calling any more tools, say that the task was interrupted by an error, what was completed so far, and what is left to do.",
                     });
-                    const fallback = await completeLive(
-                        workingMessages,
-                        currentDecision.selectedModelId
-                        // No tools — force plain text
-                    );
-                    return finish(fallback.message.content, { decision: currentDecision, iterations, escalated });
+                    let account: ChatMessage;
+                    try {
+                        account = (await completeLive(workingMessages, currentDecision.selectedModelId)).message;
+                    } catch {
+                        throw apiError; // the original failure is the one worth reporting
+                    }
+                    return finish(account.content, { decision: currentDecision, iterations, escalated });
                 }
 
                 // If no tool calls → this is the final response
