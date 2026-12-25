@@ -83,8 +83,12 @@ function runProcess(
     });
 }
 
+/**
+ * Always a POSIX shell, never the user's `$SHELL`: the allowlist parses commands as
+ * `sh` does, and other shells give the same text another meaning — in zsh (the macOS
+ * default), `cat =(cmd)` runs `cmd`.
+ */
 function findShell(): string {
-    if (process.env["SHELL"]) return process.env["SHELL"];
     // /bin/sh is not guaranteed in distroless / minimal images
     for (const candidate of ["/bin/sh", "/bin/bash", "/usr/bin/sh", "/busybox/sh"]) {
         if (fs.existsSync(candidate)) return candidate;

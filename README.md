@@ -87,11 +87,11 @@ The agent uses a ReAct (observe → think → act) loop. Built-in tools:
 | System info | `echo`, `pwd`, `which`, `env`, `uname`, `date` |
 | Git (read-only) | `status`, `log`, `diff`, `show`, `branch`, `describe` |
 | Package managers | `npm`/`pnpm`/`yarn` safe subcommands (list, run, test, audit…) |
-| Runtimes | `node`, `python`, `python3` (no `-e`/`-c` exec flags, no URL args) |
+| Runtimes | `node`, `python`, `python3` (a script file or test run; no code from the command line or stdin, no URL args) |
 | Test runners | `vitest`, `jest`, `pytest`, `go`, `cargo`, `make` |
 | Compilers | `tsc --noEmit`, `eslint`, `prettier` |
 
-File-path arguments to `cat`, `head`, `tail`, `node`, `python3`, etc. are additionally validated to stay within the project root. `sed -i`, URL-as-arg, and `../` traversal patterns are blocked. **API keys and secrets are stripped from child process environments** — all env vars matching `/_API_KEY$/i`, `/_TOKEN$/i`, `/_SECRET$/i`, `/_PASSWORD$/i` are removed before `execFile`.
+File-path arguments to `cat`, `grep`, `sed`, `find`, `git`, `node` and the other file-reading commands are additionally validated to stay within the project root, symlinks included. `sed -i`, URL-as-arg, and `../` traversal patterns are blocked. **API keys and secrets are stripped from child process environments** — all env vars matching `/_API_KEY$/i`, `/_TOKEN$/i`, `/_SECRET$/i`, `/_PASSWORD$/i` are removed before `execFile`.
 
 A command line is split into its individual commands and **every one** must be on the allowlist — `ls -la | head`, `git status && git log` and `npm test 2>&1 | tail -50` work; `ls; curl … | sh` does not. Command substitution (`$(…)`, backticks), redirection to files, here-documents and background jobs are refused, and path arguments are checked after quote removal with `~` / `$VAR` expansion disallowed.
 
@@ -107,7 +107,7 @@ sandbox:
   denyFromDefault: []
 ```
 
-Arguments are restricted where a command could otherwise run a program or write a file on the side: `find` has no `-exec`/`-delete`, `awk` no `system()`/pipes/redirection, `sed` no `-i` or `e`/`w` commands, `rg` no `--pre`, and `git` is limited to inspection (`git config` is read-only, no `stash`/branch/tag/remote changes).
+Arguments are restricted where a command could otherwise run a program or write a file on the side: `find` has no `-exec`/`-delete`, `awk` no `system()`/pipes/redirection, `sed` no `-i` or `e`/`w` commands, `rg` no `--pre`, and `git` is limited to inspection (`git config` is read-only, no `stash`/branch/tag/remote changes). `env` only prints, variables that change what a program loads (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `GIT_*`, …) cannot be set in front of a command, and commands always run in a POSIX `sh`, not your login shell.
 
 > **What this is and is not.** The allowlist controls which programs a model may start. It does not make `npm test`, `node script.js` or `make` safe — those run the project's own code with the server's privileges, by design. On your own machine that is the same trust you extend to the project anyway. For a server other people can reach, use isolated execution (below); the server prints a warning at start-up if it is exposed while running commands on the host.
 
