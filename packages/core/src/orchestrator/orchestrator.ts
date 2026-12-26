@@ -105,7 +105,14 @@ export class Orchestrator {
         this.maxConcurrency = config.maxConcurrency ?? 5;
     }
 
+    /**
+     * @param prompt The request to carry out.
+     * @param messages The conversation it belongs to, `prompt` included as the last
+     *   message. Planner, agents and reviewer are shown it: "now implement it" means
+     *   nothing without what came before.
+     */
     async run(prompt: string, messages: ChatMessage[]): Promise<OrchestratorResult> {
+        const history = conversationBefore(prompt, messages);
         return Tracer.startTrace(this.config.sessionId, async () => {
             return Tracer.startSpan("orchestrator.run", "orchestrator", async (span) => {
                 const store = new OrchestrationStore();
@@ -134,7 +141,7 @@ export class Orchestrator {
                         sessionId: this.config.sessionId,
                         parentAgentId: orchestratorAgentId,
                         maxSubTasks: this.config.maxSubTasks ?? 3,
-                        ...(this.planningContext() ? { context: this.planningContext()! } : {}),
+                        ...(this.planningContext(history) ? { context: this.planningContext(history)! } : {}),
                     });
 
                     // Baseline verification runs while the planner thinks, and finishes
@@ -165,14 +172,16 @@ export class Orchestrator {
 
                     // ── 3. Execute — run each wave in parallel (role-based dispatch) ──
                     const taskResults = new Map<string, SubTask>();
+                    const filesByTask = new Map<string, string[]>();
 
                     for (const wave of waves) {
                         const results = await this.executeWave(
                             wave,
                             plan,
-                            messages,
+                            history,
                             orchestratorAgentId,
                             taskResults,
+                            filesByTask,
                             files,
                         );
 
@@ -200,7 +209,7 @@ export class Orchestrator {
                         fixRounds < maxFixRounds
                     ) {
                         fixRounds++;
-                        const fixTask = await this.runFixTask(plan, verification, fixRounds, orchestratorAgentId, files);
+                        const fixTask = await this.runFixTask(plan, history, verification, fixRounds, orchestratorAgentId, files);
                         completedTasks.push(fixTask);
                         files.endPhase();
 
@@ -232,6 +241,7 @@ export class Orchestrator {
                     const reviewResult = await reviewer.review(plan, completedTasks, verification, {
                         baselineFailing,
                         fixRounds,
+                        conversation: transcriptOf(history),
                     });
 
                     this.emit({
@@ -281,9 +291,11 @@ export class Orchestrator {
     private async executeWave(
         wave: SubTask[],
         plan: TaskPlan,
-        messages: ChatMessage[],
+        history: ChatMessage[],
         orchestratorAgentId: string,
         previousResults: Map<string, SubTask>,
+        /** Files each finished task wrote, by task id. Filled here, read by later waves. */
+        filesByTask: Map<string, string[]>,
         files: FileCoordinator,
     ): Promise<SubTask[]> {
         // Filter out tasks whose dependencies failed
@@ -302,9 +314,6 @@ export class Orchestrator {
             return true;
         });
 
-        // Map from task id → toolResults from the agent that executed it
-        const taskToolResults = new Map<string, ToolResult[]>();
-
         // Build context from previous task results
         const buildContextSuffix = (): string => {
             if (previousResults.size === 0) return "";
@@ -316,23 +325,7 @@ export class Orchestrator {
                 if (t.result) {
                     lines.push(`Summary: ${t.result}`);
                 }
-                // Extract files written or modified by this task's agent
-                const tResults = taskToolResults.get(t.id) ?? [];
-                const writtenFiles = tResults
-                    .filter(
-                        (r) =>
-                            !r.isError &&
-                            (r.name === "write_file" || r.name === "edit_file") &&
-                            typeof r.content === "string",
-                    )
-                    .map((r) => {
-                        // Output format: "Successfully wrote N lines to /abs/path/file.ts"
-                        //               "Successfully edited /abs/path: replaced ..."
-                        const match = r.content.match(/(?:wrote \d+ lines to|edited)\s+(\S+)/);
-                        return match ? match[1] : null;
-                    })
-                    .filter((p): p is string => p !== null);
-
+                const writtenFiles = filesByTask.get(t.id) ?? [];
                 if (writtenFiles.length > 0) {
                     lines.push(`Files written/modified:\n${writtenFiles.map((f) => `  - ${f}`).join("\n")}`);
                 }
@@ -367,6 +360,7 @@ export class Orchestrator {
 
                     // Build context messages for the agent
                     const contextMessages: ChatMessage[] = [
+                        ...history,
                         {
                             role: "user",
                             content: plan.originalPrompt + contextSuffix,
@@ -389,8 +383,7 @@ export class Orchestrator {
                         execResult = await agent.execute(task, contextMessages);
                     }
 
-                    // Stash tool results so the context builder can extract file paths
-                    taskToolResults.set(task.id, execResult.toolResults);
+                    filesByTask.set(task.id, filesWrittenBy(execResult.toolCalls, execResult.toolResults));
 
                     this.emit({
                         type: "agent_completed",
@@ -467,9 +460,11 @@ export class Orchestrator {
         };
     }
 
-    /** What the planner is told besides the prompt: project structure and memory. */
-    private planningContext(): string | undefined {
+    /** What the planner is told besides the prompt: the conversation, project structure and memory. */
+    private planningContext(history: ChatMessage[]): string | undefined {
+        const conversation = transcriptOf(history);
         const parts = [
+            conversation ? `## Conversation so far\n${conversation}` : "",
             this.config.repoMap ? `## Codebase Map\n${this.config.repoMap.slice(0, 6000)}` : "",
             this.config.episodicMemory ?? "",
         ].filter(Boolean);
@@ -494,6 +489,7 @@ export class Orchestrator {
      */
     private async runFixTask(
         plan: TaskPlan,
+        history: ChatMessage[],
         verification: VerificationResult,
         round: number,
         orchestratorAgentId: string,
@@ -534,7 +530,7 @@ export class Orchestrator {
                 ...this.specialistConfig(orchestratorAgentId, files),
                 debuggerModelId: this.config.agentModelId,
             });
-            const result = await agent.execute(task, [{ role: "user", content: plan.originalPrompt }]);
+            const result = await agent.execute(task, [...history, { role: "user", content: plan.originalPrompt }]);
             this.emit({ type: "agent_completed", agentId: result.agentId, result: result.result });
             return { ...task, status: "completed", result: result.result, agentId: result.agentId };
         } catch (error) {
@@ -591,4 +587,48 @@ export class Orchestrator {
             // Events must never crash the orchestration
         }
     }
+}
+
+/** Characters of earlier conversation passed on; it goes to every agent of a run. */
+const MAX_HISTORY_CHARS = 12_000;
+/** Longest single message kept whole; pasted logs and long answers are shortened. */
+const MAX_HISTORY_MESSAGE_CHARS = 4_000;
+
+/**
+ * The most recent user and assistant messages before `prompt`, within a budget and
+ * starting with a user message. Tool calls and results are left out: they belong to
+ * agents that had those tools, and the answers say what came of them.
+ */
+function conversationBefore(prompt: string, messages: ChatMessage[]): ChatMessage[] {
+    const last = messages.at(-1);
+    const earlier = last?.role === "user" && last.content.trim() === prompt.trim() ? messages.slice(0, -1) : messages;
+
+    const kept: ChatMessage[] = [];
+    let budget = MAX_HISTORY_CHARS;
+    for (const { role, content } of [...earlier].reverse()) {
+        if ((role !== "user" && role !== "assistant") || content.trim() === "") continue;
+        const text = content.length > MAX_HISTORY_MESSAGE_CHARS
+            ? content.slice(0, MAX_HISTORY_MESSAGE_CHARS) + "\n[… shortened]"
+            : content;
+        if (text.length > budget) break;
+        budget -= text.length;
+        kept.unshift({ role, content: text });
+    }
+    while (kept[0]?.role === "assistant") kept.shift();
+    return kept;
+}
+
+/** The conversation as plain text, for prompts that quote it rather than continue it. */
+function transcriptOf(history: ChatMessage[]): string {
+    return history.map((m) => `${m.role}: ${m.content}`).join("\n\n");
+}
+
+/** Paths an agent successfully wrote or edited, in order, without duplicates. */
+function filesWrittenBy(calls: ToolCall[], results: ToolResult[]): string[] {
+    const succeeded = new Set(results.filter((r) => !r.isError).map((r) => r.toolCallId));
+    const paths = calls
+        .filter((c) => (c.name === "write_file" || c.name === "edit_file") && succeeded.has(c.id))
+        .map((c) => c.arguments["path"])
+        .filter((p): p is string => typeof p === "string");
+    return [...new Set(paths)];
 }

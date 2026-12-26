@@ -341,6 +341,61 @@ describe("Orchestrator.run", () => {
         expect(plannerContext).toContain("we use tabs");
     });
 
+    describe("a request that continues a conversation", () => {
+        const conversation: ChatMessage[] = [
+            { role: "user", content: "Design a CSV parser with quoted fields" },
+            { role: "assistant", content: "", toolCalls: [{ id: "t", name: "read_file", arguments: { path: "a.ts" } }] },
+            { role: "tool", content: "RAW TOOL OUTPUT", toolCallId: "t" },
+            { role: "assistant", content: "Plan: a state machine in parser.ts" },
+            { role: "user", content: "now implement it" },
+        ];
+
+        it("shows it to the planner, every agent, the fix agent and the reviewer", async () => {
+            const { orchestrator, seen } = build(
+                { plan: [{ id: "a", title: "Write parser" }], tasks: { "Write parser": { calls: [write("w", "parser.ts")] }, __fix__: { calls: [write("f", "parser.ts", "fixed\n")] } } },
+                ["pass", "fail", "pass"],
+            );
+            await orchestrator.run("now implement it", conversation);
+
+            expect(seen.map((s) => s.kind)).toEqual(["planner", "specialist", "specialist", "reviewer"]);
+            for (const { kind, messages } of seen) {
+                const text = JSON.stringify(messages);
+                expect(text, kind).toContain("CSV parser with quoted fields");
+                expect(text, kind).toContain("state machine in parser.ts");
+                expect(text, kind).not.toContain("RAW TOOL OUTPUT");
+            }
+            // Agents get real turns, with the current request once, at the end
+            // (the runtime appends its tool calls to the same list, hence the slice)
+            const agent = seen[1]!.messages.filter((m) => m.role !== "system").slice(0, 3);
+            expect(agent.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+            expect(agent.at(-1)!.content).toBe("now implement it");
+        });
+
+        it("keeps only the recent part of a long one, starting with a user message", async () => {
+            const long: ChatMessage[] = Array.from({ length: 40 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `message-${i} `.padEnd(1500, "x") }));
+            const { orchestrator, seen } = build({ plan: [{ id: "a", title: "A" }] }, ["pass"]);
+            await orchestrator.run("go on", [...long, { role: "user", content: "go on" }]);
+            const agent = seen.find((s) => s.kind === "specialist")!.messages.filter((m) => m.role !== "system");
+            expect(agent[0]!.role).toBe("user");
+            expect(agent.reduce((n, m) => n + m.content.length, 0)).toBeLessThan(13_000);
+            expect(agent.at(-2)!.content).toContain("message-39");
+            expect(JSON.stringify(agent)).not.toContain("message-0 ");
+        });
+    });
+
+    it("tells later tasks which files earlier ones wrote", async () => {
+        const failing: ToolCall = { id: "e", name: "edit_file", arguments: { path: "never.ts", targetContent: "a", replacementContent: "b" } };
+        const { orchestrator, seen } = build(
+            { plan: [{ id: "a", title: "First" }, { id: "b", title: "Second", dependencies: ["a"] }], tasks: { First: { calls: [write("w", "my types.ts"), failing] } } },
+            ["pass"],
+        );
+        await orchestrator.run("build it", [{ role: "user", content: "build it" }]);
+        const second = seen.find((s) => s.title === "Second")!.messages.at(-1)!.content;
+        expect(second).toContain("First done");
+        expect(second).toContain("Files written/modified:\n  - my types.ts");
+        expect(second).not.toContain("never.ts");
+    });
+
     it("falls back to the built-in tools when the session registry is empty", async () => {
         const { orchestrator, seen } = build({ plan: [{ id: "t1", title: "Plain" }] }, ["pass"]);
         await orchestrator.run("x", []);
