@@ -83,6 +83,8 @@ export interface SpecialistConfig {
     memory?: string;
     /** Shared by all agents of one orchestration run; coordinates their file writes. */
     fileCoordinator?: FileCoordinator;
+    /** Aborting it stops the agent (see AgentConfig.signal). */
+    signal?: AbortSignal;
 }
 
 export interface SpecialistResult {
@@ -175,6 +177,7 @@ export class SpecialistAgent {
                 ...(this.spec.onToolResult ? { onToolResult: this.spec.onToolResult } : {}),
                 ...(this.spec.repoMap ? { repoMap: this.spec.repoMap } : {}),
                 ...(this.spec.refreshRepoMap ? { refreshRepoMap: this.spec.refreshRepoMap } : {}),
+                ...(this.spec.signal ? { signal: this.spec.signal } : {}),
             });
 
             try {

@@ -64,6 +64,8 @@ export interface OrchestratorConfig {
     maxFixRounds?: number;
     /** Receives the reviewer's final answer as it is generated. */
     onText?: (delta: string) => void;
+    /** Aborting it stops the running agents and starts no further step; `run()` then rejects. */
+    signal?: AbortSignal;
 }
 
 export interface OrchestratorResult {
@@ -175,6 +177,7 @@ export class Orchestrator {
                     const filesByTask = new Map<string, string[]>();
 
                     for (const wave of waves) {
+                        this.config.signal?.throwIfAborted();
                         const results = await this.executeWave(
                             wave,
                             plan,
@@ -198,6 +201,7 @@ export class Orchestrator {
                     );
 
                     // ── 4. Verify, and fix what this run broke ───────
+                    this.config.signal?.throwIfAborted();
                     let verification = await runVerification(this.config.sandbox);
                     this.emitVerification(0, verification, baselineFailing);
 
@@ -208,6 +212,7 @@ export class Orchestrator {
                         files.hasWrites &&         // nor failures this run cannot have caused
                         fixRounds < maxFixRounds
                     ) {
+                        this.config.signal?.throwIfAborted();
                         fixRounds++;
                         const fixTask = await this.runFixTask(plan, history, verification, fixRounds, orchestratorAgentId, files);
                         completedTasks.push(fixTask);
@@ -220,6 +225,7 @@ export class Orchestrator {
                     span.attributes.verificationPassed = verification.passed;
 
                     // ── 5. Review ────────────────────────────────────
+                    this.config.signal?.throwIfAborted();
                     let streamed = false;
                     const onText = this.config.onText;
                     const reviewer = new ReviewerAgent({
@@ -462,6 +468,7 @@ export class Orchestrator {
             ...(this.config.onToolResult ? { onToolResult: this.config.onToolResult } : {}),
             ...(this.config.repoMap ? { repoMap: this.config.repoMap } : {}),
             ...(this.config.refreshRepoMap ? { refreshRepoMap: this.config.refreshRepoMap } : {}),
+            ...(this.config.signal ? { signal: this.config.signal } : {}),
         };
     }
 
