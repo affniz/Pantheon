@@ -15,6 +15,9 @@ import { Tracer } from "../tracing/tracer.js";
 /** Source files whose changes can alter the repo map (it indexes exported TS/JS symbols). */
 const REPO_MAP_SOURCE = /\.(tsx?|jsx?|mts|cts|mjs|cjs)$/i;
 
+/** Marks a tool result whose content was dropped to keep the context within bounds. */
+const PRUNED = "[Context pruned]";
+
 /** Short, stable identifier for a system prompt — recorded on traces for A/B attribution. */
 export function hashPrompt(prompt: string): string {
     return createHash("sha256").update(prompt).digest("hex").slice(0, 12);
@@ -270,31 +273,36 @@ export class AgentRuntime {
 
                 // ── Context window pruning ─────────────────────────────────────────
                 // Guard against hitting model context limits silently on long turns.
-                // When workingMessages exceeds maxContextChars, compress the oldest
-                // tool-result messages into a single summary via the fast model.
+                // When workingMessages exceeds maxContextChars, the oldest tool results
+                // are replaced by a summary from the fast model. The messages themselves
+                // stay: providers reject a conversation in which a tool call has no result.
                 const totalChars = workingMessages.reduce(
                     (sum, m) => sum + (m.content?.length ?? 0),
                     0,
                 );
                 if (totalChars > MAX_CONTEXT_CHARS) {
-                    // Find the oldest "tool" role messages beyond the first 3 messages
-                    // (system prompt + initial user message + first assistant reply).
+                    // Skipped: the first 3 messages (system prompt + initial user message +
+                    // first assistant reply), results already pruned or too small to matter,
+                    // and the results of the latest step, which the model has yet to read.
                     const PRESERVE_HEAD = 3;
+                    const lastStep = workingMessages.map((m) => m.role).lastIndexOf("assistant");
                     const pruneTargets = workingMessages
-                        .slice(PRESERVE_HEAD)
-                        .map((m, i) => ({ m, i: i + PRESERVE_HEAD }))
-                        .filter(({ m }) => m.role === "tool");
+                        .map((m, i) => ({ m, i }))
+                        .filter(({ m, i }) =>
+                            i >= PRESERVE_HEAD && i < lastStep &&
+                            m.role === "tool" && m.content.length > 200 && !m.content.startsWith(PRUNED));
 
                     if (pruneTargets.length > 0) {
                         // Collect the oldest half for compression
-                        const half = Math.max(1, Math.floor(pruneTargets.length / 2));
-                        const toCompress = pruneTargets.slice(0, half);
+                        const toCompress = pruneTargets.slice(0, Math.max(1, Math.floor(pruneTargets.length / 2)));
 
+                        // Cap the input to the summary call, giving every result a share of it
+                        const share = Math.floor(8_000 / toCompress.length);
                         const combinedContent = toCompress
-                            .map(({ m }) => m.content ?? "")
-                            .join("\n---\n")
-                            .slice(0, 8_000); // cap input to the summary call
+                            .map(({ m }) => m.content.slice(0, share))
+                            .join("\n---\n");
 
+                        let summary: string;
                         try {
                             const summaryResp = await complete(
                                 [
@@ -310,33 +318,20 @@ export class AgentRuntime {
                                 // The general-tier model: fast and cheap is what a summary needs
                                 this.gateway.getRoutingConfig().tiers.general,
                             );
-
-                            const summary = summaryResp.message.content;
-                            // Replace the targeted messages' content in-place with the summary
-                            // (replace the first one, delete the rest)
-                            const firstIdx = toCompress[0]!.i;
-                            workingMessages[firstIdx] = {
-                                ...workingMessages[firstIdx]!,
-                                content: `[Context pruned] ${summary}`,
-                            };
-                            // Remove the rest from back to front to preserve indices
-                            for (let k = toCompress.length - 1; k >= 1; k--) {
-                                workingMessages.splice(toCompress[k]!.i, 1);
-                            }
-                            process.stderr.write(
-                                `[agent] context pruned: compressed ${toCompress.length} tool results (total was ${totalChars} chars)\n`,
-                            );
+                            summary = `${PRUNED} ${summaryResp.message.content}`;
                         } catch {
-                            // If summary fails, just truncate content of the oldest messages
-                            for (const { i } of toCompress) {
-                                if (workingMessages[i]) {
-                                    workingMessages[i] = {
-                                        ...workingMessages[i]!,
-                                        content: "[Context pruned — output too large to retain]",
-                                    };
-                                }
-                            }
+                            summary = `${PRUNED} Output too large to retain; call the tool again if you need it.`;
                         }
+
+                        toCompress.forEach(({ m, i }, k) => {
+                            workingMessages[i] = {
+                                ...m,
+                                content: k === 0 ? summary : `${PRUNED} Covered by the summary in the first pruned result.`,
+                            };
+                        });
+                        process.stderr.write(
+                            `[agent] context pruned: compressed ${toCompress.length} tool results (total was ${totalChars} chars)\n`,
+                        );
                     }
                 }
                 // ──────────────────────────────────────────────────────────────────
