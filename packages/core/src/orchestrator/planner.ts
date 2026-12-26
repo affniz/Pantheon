@@ -133,6 +133,19 @@ export class PlannerAgent {
                         taskRole: t.taskRole && VALID_ROLES.has(t.taskRole) ? t.taskRole : "general",
                     }));
 
+                // Models sometimes reuse an id. Later uses get a new one; dependencies
+                // on the id keep meaning its first task.
+                const seen = new Set<string>();
+                const taken = new Set(validTasks.map((t) => t.id));
+                for (const task of validTasks) {
+                    if (seen.has(task.id)) {
+                        const original = task.id;
+                        for (let n = 2; taken.has(task.id); n++) task.id = `${original}-${n}`;
+                        taken.add(task.id);
+                    }
+                    seen.add(task.id);
+                }
+
                 // If validation stripped everything, fall back to a single task
                 if (validTasks.length === 0) {
                     validTasks.push({

@@ -135,8 +135,8 @@ describe("Orchestrator.run", () => {
 
     const types = () => events.map((e) => e.type);
     const verifications = () => events.filter((e): e is Extract<OrchestrationEvent, { type: "verification" }> => e.type === "verification");
-    const subTasks = () => rawExecutor(_testDb!).all<{ id: string; title: string; status: string; task_role: string }>(
-        "SELECT id, title, status, task_role FROM sub_tasks ORDER BY created_at, id",
+    const subTasks = () => rawExecutor(_testDb!).all<{ id: string; title: string; status: string; task_role: string; dependencies: string }>(
+        "SELECT id, title, status, task_role, dependencies FROM sub_tasks ORDER BY created_at, id",
     );
 
     it("plans, runs the sub-tasks, verifies, reviews — and reports each stage", async () => {
@@ -313,7 +313,64 @@ describe("Orchestrator.run", () => {
         expect(result.reviewApproved).toBe(false);
         expect(events.some((e) => e.type === "agent_failed" && /dependency/.test(e.error))).toBe(true);
         const statuses = Object.fromEntries((await subTasks()).map((t) => [t.title, t.status]));
-        expect(statuses).toMatchObject({ First: "completed", Second: "completed", Doomed: "failed" });
+        expect(statuses).toEqual({ First: "completed", Second: "completed", Doomed: "failed", "Needs doomed": "cancelled" });
+        expect(result.reviewFeedback).toBe("2/4 tasks completed");
+    });
+
+    describe("plans with mistakes in them", () => {
+        /** Run a plan and return the order the tasks started in. */
+        async function runPlan(plan: Script["plan"], tasks: Script["tasks"] = {}) {
+            const { orchestrator, seen } = build({ plan, tasks }, ["pass"], { maxSubTasks: 6 });
+            const result = await orchestrator.run("multi", []);
+            return { result, order: seen.filter((s) => s.kind === "specialist").map((s) => s.title), rows: await subTasks() };
+        }
+
+        it("carries out tasks that depend on each other in a circle", async () => {
+            const { result, order, rows } = await runPlan([
+                { id: "a", title: "A", dependencies: ["b"] },
+                { id: "b", title: "B", dependencies: ["a"] },
+            ]);
+            expect([...order].sort()).toEqual(["A", "B"]);
+            expect(rows.map((r) => r.status)).toEqual(["completed", "completed"]);
+            expect(result.reviewApproved).toBe(true);
+        });
+
+        it("breaks the circle itself, not a task that merely waits for it", async () => {
+            const { order } = await runPlan([
+                { id: "last", title: "Last", dependencies: ["x"] },
+                { id: "x", title: "X", dependencies: ["y"] },
+                { id: "y", title: "Y", dependencies: ["z"] },
+                { id: "z", title: "Z", dependencies: ["x"] },
+                { id: "free", title: "Free" },
+            ]);
+            expect(order).toHaveLength(5);
+            expect(order[0]).toBe("Free");
+            expect(order.indexOf("Last")).toBeGreaterThan(order.indexOf("X"));
+        });
+
+        it("still cancels the rest of a circle when its first task fails, and does not approve", async () => {
+            const { result, rows } = await runPlan(
+                [{ id: "a", title: "A", dependencies: ["b"] }, { id: "b", title: "B", dependencies: ["a"] }],
+                { A: { error: "kaboom" }, B: { error: "kaboom" } },
+            );
+            expect(rows.map((r) => r.status).sort()).toEqual(["cancelled", "failed"]);
+            expect(result.reviewApproved).toBe(false);
+            expect(result.reviewFeedback).toBe("0/2 tasks completed");
+        });
+
+        it("accepts reused task ids", async () => {
+            const { order, rows } = await runPlan([
+                { id: "t", title: "One" },
+                { id: "t", title: "Two" },
+                { id: "t-2", title: "Three", dependencies: ["t"] },
+            ]);
+            expect([...order].sort()).toEqual(["One", "Three", "Two"]);
+            expect(order.at(-1)).toBe("Three");
+            expect(new Set(rows.map((r) => r.id)).size).toBe(3);
+            const three = rows.find((r) => r.title === "Three")!;
+            expect(three.id).toMatch(/_t-2$/);
+            expect(JSON.parse(three.dependencies)).toEqual([rows.find((r) => r.title === "One")!.id]);
+        });
     });
 
     it("gives sub-agents the session's tools, the repo map and memory — and the planner its context", async () => {
