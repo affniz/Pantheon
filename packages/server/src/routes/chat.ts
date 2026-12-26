@@ -324,21 +324,24 @@ chatRouter.post("/", async (c) => {
                 } else if (orchestrate === false) {
                     useOrchestration = false;
                 } else if (routingDecision.tier === "complex" && !model && !abResolution) {
-                    // "auto" — orchestrate complex prompts (unless the model was pinned)
-                    const caps = getCapabilities();
-                    if (caps.orchestrationEnabled) {
+                    // "auto" — orchestrate complex prompts (unless the model was pinned).
+                    // Only a complex tier served by DeepSeek needs DeepSeek's key; any other
+                    // model configured for it is used as configured.
+                    const tiers = registry.getRoutingConfig().tiers;
+                    const needsDeepseek = registry.get(tiers.complex)?.provider === "deepseek";
+                    if (!needsDeepseek || getCapabilities().orchestrationEnabled) {
                         useOrchestration = true;
                     } else {
-                        // DEEPSEEK_API_KEY not set — warn and fall back to llama-smart.
-                        // The overridden decision is passed to the agent below, so the
-                        // fallback model is actually used (not just reported).
+                        // Warn and fall back to the general tier. The overridden decision is
+                        // passed to the agent below, so the fallback model is actually used
+                        // (not just reported).
                         await sendEvent("warning", {
                             message:
-                                "DEEPSEEK_API_KEY not set — complex task routed to llama-smart instead. " +
-                                "Add DEEPSEEK_API_KEY to .env to enable full orchestration.",
+                                `DEEPSEEK_API_KEY not set — complex task routed to ${tiers.general} instead of ${tiers.complex}. ` +
+                                "Add DEEPSEEK_API_KEY to .env to enable full orchestration, or set routing.tiers.complex to another model.",
                         });
                         routingDecision.tier = "general";
-                        routingDecision.selectedModelId = registry.getRoutingConfig().tiers.general;
+                        routingDecision.selectedModelId = tiers.general;
                         routingDecision.reason = "fallback: DEEPSEEK_API_KEY not set";
                     }
                 }

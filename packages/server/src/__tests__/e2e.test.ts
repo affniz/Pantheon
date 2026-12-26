@@ -6,7 +6,7 @@
  * shipped features turned out never to have worked. Here nothing between the HTTP
  * request and the model's wire protocol is faked.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -398,6 +398,39 @@ describe("end-to-end: orchestration", () => {
         const plan = await new core.OrchestrationStore().getPlanForAgent(root);
         expect((await new core.OrchestrationStore().getSubTasks(plan!.planId)).map((t) => [t.title, t.status])).toEqual([["Add the module", "completed"]]);
         expect((await new core.SessionManager().getMessages(sessionId)).at(-1)!.content).toBe("The math module is in place with an add function.");
+    });
+
+    describe("automatic orchestration of complex prompts without a DeepSeek key", () => {
+        const configFile = path.join(tmpHome, ".pantheon", "config.yml");
+        const savedKey = process.env["DEEPSEEK_API_KEY"];
+        beforeEach(() => {
+            delete process.env["DEEPSEEK_API_KEY"];
+            fs.mkdirSync(path.dirname(configFile), { recursive: true });
+            orchestrationScript({ plan: [{ id: "t", title: "T", description: "d", dependencies: [] }], specialist: [], review: "Reviewed." });
+        });
+        afterEach(() => {
+            fs.rmSync(configFile, { force: true });
+            if (savedKey !== undefined) process.env["DEEPSEEK_API_KEY"] = savedKey;
+        });
+        const config = (complex: string) =>
+            `models:\n  - { id: llama-smart, provider: groq }\n  - { id: my-claude, provider: anthropic }\n  - { id: my-deepseek, provider: deepseek }\n` +
+            `routing:\n  enabled: true\n  tiers: { complex: ${complex} }\n`;
+
+        it("uses the configured model when another provider serves the complex tier", async () => {
+            fs.writeFileSync(configFile, config("my-claude"));
+            const events = await chat({ prompt: "redesign the storage layer", workingDir: project });
+            expect(events.some((e) => e.event === "warning")).toBe(false);
+            expect(events.find((e) => e.event === "routing")!.data).toMatchObject({ tier: "complex", selectedModelId: "my-claude" });
+            expect(events.find((e) => e.event === "done")!.data["orchestrated"]).toBe(true);
+            expect(requests.find((r) => systemOf(r).startsWith("You are a Planner agent"))!.model).toBe("my-claude");
+        });
+
+        it("falls back, naming the models involved, when DeepSeek serves it", async () => {
+            fs.writeFileSync(configFile, config("my-deepseek"));
+            const events = await chat({ prompt: "redesign the storage layer", workingDir: project });
+            expect(String(events.find((e) => e.event === "warning")!.data["message"])).toContain("routed to llama-smart instead of my-deepseek");
+            expect(events.find((e) => e.event === "routing")!.data).toMatchObject({ tier: "general", selectedModelId: "llama-smart" });
+        });
     });
 
     it("repairs a change that breaks the project's own checks", async () => {
