@@ -5,7 +5,7 @@ import type { OpenAITool } from "../tools/tool-registry.js";
 import { Classifier } from "../router/classifier.js";
 import { CostTracker } from "../cost/tracker.js";
 import { Tracer } from "../tracing/tracer.js";
-import { permanentFailure } from "./errors.js";
+import { mayWorkWithoutTools, permanentFailure } from "./errors.js";
 
 /** Fallback models tried, in order, after the complex-tier model when no chain is configured. */
 const DEFAULT_FALLBACK_MODELS = ["claude-fallback", "gpt-fallback"] as const;
@@ -345,21 +345,24 @@ export class Gateway {
         message: ChatMessage;
         usage: { inputTokens: number; outputTokens: number };
     }> {
-        // Determine if this model is part of the failover chain
-        const failoverChain = this.failoverChain();
-        const chainIdx = failoverChain.indexOf(modelId);
-
         // Only apply failover if the requested model is the head of the chain
-        if (chainIdx === 0 && failoverChain.length > 1) {
-            return this.completeWithFailover(messages, failoverChain, tools, options);
-        }
-
-        return this._completeSingleModel(messages, modelId, tools, options);
+        const failoverChain = this.failoverChain();
+        return this.completeWithFailover(
+            messages,
+            failoverChain[0] === modelId ? failoverChain : [modelId],
+            tools,
+            options,
+        );
     }
 
     /**
      * Walks the failover chain in order, trying each model until one succeeds.
      * Calls onModelFallback when switching models so callers can emit SSE events.
+     *
+     * Every model is tried with the tools first. Only when all have failed, and one of
+     * them because of the tools, is that one asked to answer without them — an agent
+     * that has lost its tools can no longer do the work, so this is the last resort and
+     * is announced like any other fallback.
      */
     async completeWithFailover(
         messages: ChatMessage[],
@@ -371,6 +374,7 @@ export class Gateway {
         usage: { inputTokens: number; outputTokens: number };
     }> {
         let lastError: unknown;
+        let toolTrouble: { modelId: string; error: unknown } | undefined;
         for (let i = 0; i < chain.length; i++) {
             const modelId = chain[i]!;
             try {
@@ -380,6 +384,7 @@ export class Gateway {
                 // Part of the answer was already streamed — another model would repeat it.
                 if (err instanceof PartialStreamError) throw err;
                 lastError = err;
+                if (tools && tools.length > 0 && mayWorkWithoutTools(err)) toolTrouble ??= { modelId, error: err };
                 const reason = err instanceof Error ? err.message : String(err);
                 process.stderr.write(`[gateway] failover: model "${modelId}" failed: ${reason}\n`);
 
@@ -388,6 +393,23 @@ export class Gateway {
                     process.stderr.write(`[gateway] failover: trying "${nextModel}"\n`);
                     this.onModelFallback?.(modelId, nextModel, reason);
                 }
+            }
+        }
+
+        if (toolTrouble) {
+            const { modelId, error } = toolTrouble;
+            process.stderr.write(`[gateway] failover: asking "${modelId}" to answer without tools\n`);
+            this.onModelFallback?.(modelId, `${modelId} (without tools)`, error instanceof Error ? error.message : String(error));
+            const note: ChatMessage = {
+                role: "user",
+                content:
+                    "[Automatic message] Your tools are unavailable for this reply because of a technical problem. " +
+                    "Say so, help as far as you can without them, and do not claim to have read, changed or run anything you have not.",
+            };
+            try {
+                return await this._completeSingleModel([...messages, note], modelId, undefined, options);
+            } catch (err) {
+                throw err instanceof PartialStreamError ? err : error;
             }
         }
         throw lastError;
@@ -472,16 +494,12 @@ export class Gateway {
                         break; // success
                     } catch (err) {
                         if (err instanceof PartialStreamError) throw err; // never retry over streamed text
-                        // No credit, a bad key, an unknown model: the same request fails
-                        // the same way, and each retry also re-runs LiteLLM's fallbacks.
-                        const permanent = permanentFailure(err);
-                        if (permanent && permanent !== "too-large") throw err;
+                        // No credit, a bad key, a request over the size limit: the same request
+                        // fails the same way, and each retry also re-runs LiteLLM's fallbacks.
+                        if (permanentFailure(err)) throw err;
                         lastError = err;
                         const msg = err instanceof Error ? err.message : String(err);
                         process.stderr.write(`[gateway] attempt ${attempt} failed: ${msg}\n`);
-                        // Too large: retrying is pointless, but the text-only request
-                        // below is smaller (no tool definitions) and may fit.
-                        if (permanent === "too-large") break;
                         if (attempt < MAX_ATTEMPTS && this.retryBaseDelayMs > 0) {
                             // Small linear backoff before retry
                             await new Promise((r) => setTimeout(r, this.retryBaseDelayMs * attempt));
@@ -489,17 +507,7 @@ export class Gateway {
                     }
                 }
 
-                if (!response) {
-                    // All tool-enabled attempts failed. Fall back to plain text so the
-                    // model can at least give a useful response from its knowledge.
-                    process.stderr.write(`[gateway] all tool-call attempts failed, falling back to text-only\n`);
-                    if (tools && tools.length > 0) {
-                        const fallbackParams = { model: upstreamModel, messages: openaiMessages };
-                        response = await this.requestCompletion(client, fallbackParams, options.onToken);
-                    } else {
-                        throw lastError;
-                    }
-                }
+                if (!response) throw lastError;
 
                 const choice = response.choices[0];
                 if (!choice) throw new Error("No response from model.");

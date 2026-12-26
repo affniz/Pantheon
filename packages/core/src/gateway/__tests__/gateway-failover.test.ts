@@ -281,6 +281,68 @@ describe("Gateway — failover chain (v0.8)", () => {
 });
 
 
+describe("Gateway — requests with tools", () => {
+    beforeEach(() => {
+        _testDb = null;
+    });
+    const TOOLS = [{ type: "function" as const, function: { name: "write_file", description: "", parameters: { type: "object" as const, properties: {}, required: [] } } }];
+    type Params = { model: string; tools?: unknown[]; messages: Array<{ role: string; content: string }> };
+    const reply = (content: string) => ({ choices: [{ message: { role: "assistant", content } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+
+    /** A gateway whose provider answers per request; records what was asked and which fallbacks were announced. */
+    function setup(chain: string[], answer: (p: Params) => string | Error) {
+        const announced: Array<[string, string]> = [];
+        const asked: Params[] = [];
+        const gateway = new Gateway(makeRegistry(chain) as any, (from, to) => announced.push([from, to]), FAST);
+        patchCompletionsFn(gateway, async (raw) => {
+            const params = raw as Params;
+            asked.push(params);
+            const result = answer(params);
+            if (result instanceof Error) throw result;
+            return reply(result);
+        });
+        return { gateway, announced, asked, summary: () => asked.map((p) => `${p.model}${p.tools ? "+tools" : ""}`) };
+    }
+    const TOOL_ERROR = "400 litellm.BadRequestError: GroqException - tool_use_failed: Failed to call a function";
+
+    it("tries every model in the chain with the tools before giving them up", async () => {
+        const { gateway, asked, announced } = setup(["a", "b"], (p) => (p.model === "a" ? new Error(TOOL_ERROR) : "b did it"));
+        expect((await gateway.complete(MESSAGES, "a", TOOLS)).message.content).toBe("b did it");
+        expect(asked.every((p) => p.tools)).toBe(true);
+        expect(announced).toEqual([["a", "b"]]);
+    });
+
+    it.each(["503 service unavailable", "429 rate limit exceeded", "Connection error."])("reports an outage instead of answering without tools (%s)", async (message) => {
+        const { gateway, asked } = setup(["other"], () => new Error(message));
+        await expect(gateway.complete(MESSAGES, "m", TOOLS)).rejects.toThrow(message);
+        expect(asked).toHaveLength(3);
+        expect(asked.every((p) => p.tools)).toBe(true);
+    });
+
+    it("answers without tools only as a last resort, says so, and tells the model", async () => {
+        const { gateway, announced, asked, summary } = setup(["a", "b"], (p) => {
+            if (!p.tools) return "I could not use my tools.";
+            return new Error(p.model === "a" ? TOOL_ERROR : "401 invalid api key");
+        });
+        expect((await gateway.complete(MESSAGES, "a", TOOLS)).message.content).toBe("I could not use my tools.");
+        // The model with the tool trouble is asked again, not the one with the bad key
+        expect(summary()).toEqual(["a+tools", "a+tools", "a+tools", "b+tools", "a"]);
+        expect(announced).toEqual([["a", "b"], ["a", "a (without tools)"]]);
+        expect(asked.at(-1)!.messages.at(-1)!.content).toMatch(/tools are unavailable/);
+    });
+
+    it("tries a request that is too large once with tools, then without", async () => {
+        const { gateway, summary } = setup(["other"], (p) => (p.tools ? new Error("413 Request too large for model, tokens per minute") : "short answer"));
+        expect((await gateway.complete(MESSAGES, "m", TOOLS)).message.content).toBe("short answer");
+        expect(summary()).toEqual(["m+tools", "m"]);
+    });
+
+    it("reports the tool failure when answering without tools fails too", async () => {
+        const { gateway } = setup(["other"], (p) => new Error(p.tools ? TOOL_ERROR : "400 something secondary"));
+        await expect(gateway.complete(MESSAGES, "m", TOOLS)).rejects.toThrow(/tool_use_failed/);
+    });
+});
+
 // ── Helpers for streaming tests ───────────────────────────────────────────────
 
 async function* chunksOf(text: string, usage = { prompt_tokens: 3, completion_tokens: 4 }) {

@@ -60,6 +60,27 @@ export function permanentFailure(err: unknown): PermanentFailure | undefined {
     return undefined;
 }
 
+const TOOL_TROUBLE = new RegExp(
+    [
+        "tool_use_failed", "failed_generation", "failed to call a function", "failed to parse tool", "tool call validation failed",
+        "not in request\\.tools",
+        "(?:does not|doesn't) support (?:tools?|tool use|tool calling|functions?|function calling)",
+        "(?:tools?|tool_choice|parallel_tool_calls|function calling)\\W.{0,20}not supported",
+    ].join("|"),
+    "i",
+);
+
+/**
+ * Whether the same request might succeed without its tool definitions: the model
+ * cannot produce a well-formed tool call, does not support tools, or the request is
+ * too large (the definitions are a good part of it). Outages and rate limits are
+ * not such cases.
+ */
+export function mayWorkWithoutTools(err: unknown): boolean {
+    return permanentFailure(err) === "too-large" ||
+        TOOL_TROUBLE.test(firstFailure(err instanceof Error ? err.message : String(err)));
+}
+
 export function describeModelError(err: unknown): DescribedError {
     const raw = err instanceof Error ? err.message : String(err);
     const first = firstFailure(raw);
