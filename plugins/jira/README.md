@@ -6,7 +6,7 @@ Jira integration plugin for Pantheon, powered by the [MCP Atlassian server](http
 
 - Jira Cloud or Data Center instance
 - A Jira API token (not your password)
-- `npx` available in your PATH
+- `uvx` available in your PATH ([install uv](https://docs.astral.sh/uv/getting-started/installation/)) — the server is a Python package
 
 ## Installation
 
@@ -20,19 +20,11 @@ pantheon plugins install ./plugins/jira
 
 ## Available Tools
 
-Tools are auto-discovered from the MCP server on startup:
+Tools are auto-discovered from the MCP server on startup, e.g. `jira_get_issue` and `jira_search`. For the full list:
 
-| Tool | Description |
-|------|-------------|
-| `get_issue` | Get issue details by key (e.g. PROJECT-123) |
-| `search_issues` | Search issues using JQL |
-| `create_issue` | Create a new issue |
-| `update_issue` | Update issue fields |
-| `add_comment` | Add a comment to an issue |
-| `get_project` | Get project details |
-| `list_projects` | List all accessible projects |
-| `get_sprint` | Get sprint details |
-| `list_sprints` | List sprints for a board |
+```bash
+pantheon plugins info @pantheon-plugins/jira
+```
 
 ## Usage
 

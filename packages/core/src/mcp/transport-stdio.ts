@@ -1,14 +1,22 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
+import { filterEnv } from "../sandbox/executor.js";
+import { RPC_ERROR_CODES } from "./protocol.js";
 import type { JSONRPCRequest, JSONRPCResponse, JSONRPCNotification } from "./protocol.js";
 
 export interface StdioTransportConfig {
     command: string;
     args?: string[];
+    /**
+     * Variables for the server, on top of this process's own environment without its
+     * credentials: a server gets the secrets it is configured with, not everyone's.
+     */
     env?: Record<string, string>;
-    /** Startup timeout in ms. Default: 10000 */
-    startupTimeout?: number;
+    /** Directory the server runs in. Default: this process's */
+    cwd?: string;
 }
+
+const REQUEST_TIMEOUT_MS = 30_000;
 
 export type MessageHandler = (message: JSONRPCResponse | JSONRPCNotification) => void;
 
@@ -23,7 +31,8 @@ export class StdioTransport {
     private notificationHandler: ((notification: JSONRPCNotification) => void) | null = null;
     private config: StdioTransportConfig;
     private connected = false;
-    private pendingMessageBuffer = "";
+    /** The end of what the server wrote to stderr — usually why it stopped */
+    private stderrTail = "";
 
     constructor(config: StdioTransportConfig) {
         this.config = config;
@@ -33,52 +42,55 @@ export class StdioTransport {
     async connect(): Promise<void> {
         if (this.connected) return;
 
-        const { command, args = [], env = {} } = this.config;
-        const startupTimeout = this.config.startupTimeout ?? 10_000;
+        const { command, args = [], env = {}, cwd } = this.config;
 
-        this.process = spawn(command, args, {
+        const child = spawn(command, args, {
             stdio: ["pipe", "pipe", "pipe"],
-            env: { ...process.env, ...env },
+            env: { ...filterEnv(process.env), ...env },
+            ...(cwd ? { cwd } : {}),
         });
+        this.process = child;
 
-        if (!this.process.stdout || !this.process.stdin) {
-            throw new Error("Failed to open stdio pipes for MCP server");
-        }
+        // Writing to a server that has just died is reported here as well as by "exit";
+        // without a listener it would take this process down.
+        child.stdin.on("error", () => {});
 
         // Pipe stderr to our stderr for debugging
-        this.process.stderr?.on("data", (chunk: Buffer) => {
-            process.stderr.write(`[mcp:${command}] ${chunk.toString()}`);
+        child.stderr.on("data", (chunk: Buffer) => {
+            const text = chunk.toString();
+            this.stderrTail = (this.stderrTail + text).slice(-2000);
+            process.stderr.write(`[mcp:${command}] ${text}`);
         });
 
-        // Handle unexpected process exit
-        this.process.on("exit", (code, signal) => {
-            if (this.connected) {
-                process.stderr.write(
-                    `[mcp:${command}] Process exited unexpectedly (code=${code}, signal=${signal})\n`
-                );
-                this.connected = false;
-                // Reject all pending message handlers
-                for (const [id, handler] of this.messageHandlers) {
-                    handler({
-                        jsonrpc: "2.0",
-                        id,
-                        error: { code: -32000, message: "MCP server process exited unexpectedly" },
-                    });
-                }
-                this.messageHandlers.clear();
-            }
+        child.on("exit", (code, signal) => {
+            if (!this.connected) return;
+            this.connected = false;
+            const reason = `exited unexpectedly (${signal ? `signal ${signal}` : `code ${code}`})`;
+            process.stderr.write(`[mcp:${command}] ${reason}\n`);
+            // Its last output may still be in the pipes. "close" says it has all been
+            // read, but never comes if something the server started keeps them open.
+            const fail = () => this.failPending([reason, this.stderrTail.trim()].filter(Boolean).join(": "));
+            const timer = setTimeout(fail, 500);
+            child.once("close", () => {
+                clearTimeout(timer);
+                fail();
+            });
         });
 
         // Read JSON-RPC messages from stdout line by line
-        const rl = createInterface({ input: this.process.stdout });
+        const rl = createInterface({ input: child.stdout });
         rl.on("line", (line) => {
             const trimmed = line.trim();
             if (!trimmed) return;
 
             try {
-                const message = JSON.parse(trimmed) as JSONRPCResponse | JSONRPCNotification;
+                const message = JSON.parse(trimmed) as JSONRPCRequest | JSONRPCResponse | JSONRPCNotification;
 
-                if ("id" in message && message.id !== undefined) {
+                if ("id" in message && message.id !== undefined && "method" in message) {
+                    // The server asks us something. Its ids are its own, so this must not be
+                    // taken for the answer to a request of ours that has the same id.
+                    this.answer(message);
+                } else if ("id" in message && message.id !== undefined) {
                     // This is a response to a request
                     const handler = this.messageHandlers.get((message as JSONRPCResponse).id);
                     if (handler) {
@@ -96,34 +108,42 @@ export class StdioTransport {
             }
         });
 
-        // Wait for the process to be ready (startup timeout)
+        // Started, as far as the system is concerned. Whether it is an MCP server that
+        // works shows in its answer to `initialize`, which MCPClient sends next.
         await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new Error(`MCP server "${command}" did not start within ${startupTimeout}ms`));
-            }, startupTimeout);
-
-            // We consider the process "ready" once it has started without crashing
-            this.process!.once("error", (err) => {
-                clearTimeout(timer);
-                reject(new Error(`Failed to start MCP server "${command}": ${err.message}`));
-            });
-
-            // Give the process a short time to start up, then assume it's ready
-            setTimeout(() => {
-                clearTimeout(timer);
-                if (this.process?.pid) {
-                    resolve();
-                } else {
-                    reject(new Error(`MCP server "${command}" failed to start (no PID)`));
-                }
-            }, 500);
+            child.once("spawn", resolve);
+            child.on("error", (err) => reject(new Error(`Failed to start MCP server "${command}": ${err.message}`)));
         });
 
         this.connected = true;
     }
 
+    /** Answer whoever is still waiting for a server that is gone */
+    private failPending(reason: string): void {
+        const handlers = [...this.messageHandlers];
+        this.messageHandlers.clear();
+        for (const [id, handler] of handlers) {
+            handler({ jsonrpc: "2.0", id, error: { code: -32000, message: `MCP server "${this.config.command}" ${reason}` } });
+        }
+    }
+
+    /**
+     * Answer a request from the server, which may be waiting for it. `ping` is the only
+     * one we support: we declare no capabilities that would allow any other.
+     */
+    private answer(request: JSONRPCRequest): void {
+        const response: JSONRPCResponse = {
+            jsonrpc: "2.0",
+            id: request.id,
+            ...(request.method === "ping"
+                ? { result: {} }
+                : { error: { code: RPC_ERROR_CODES.METHOD_NOT_FOUND, message: `"${request.method}" is not supported` } }),
+        };
+        this.process?.stdin?.write(JSON.stringify(response) + "\n");
+    }
+
     /** Send a JSON-RPC request and wait for the response */
-    async send(request: JSONRPCRequest): Promise<JSONRPCResponse> {
+    async send(request: JSONRPCRequest, timeoutMs = REQUEST_TIMEOUT_MS): Promise<JSONRPCResponse> {
         if (!this.connected || !this.process?.stdin) {
             throw new Error("StdioTransport is not connected. Call connect() first.");
         }
@@ -131,8 +151,8 @@ export class StdioTransport {
         return new Promise((resolve, reject) => {
             const timeout = setTimeout(() => {
                 this.messageHandlers.delete(request.id);
-                reject(new Error(`MCP request "${request.method}" timed out after 30s`));
-            }, 30_000);
+                reject(new Error(`MCP request "${request.method}" timed out after ${timeoutMs / 1000}s`));
+            }, timeoutMs);
 
             this.messageHandlers.set(request.id, (response) => {
                 clearTimeout(timeout);
@@ -159,20 +179,23 @@ export class StdioTransport {
     /** Disconnect and kill the subprocess */
     async close(): Promise<void> {
         this.connected = false;
-        if (this.process) {
-            this.process.stdin?.end();
-            await new Promise<void>((resolve) => {
-                const timer = setTimeout(() => {
-                    this.process?.kill("SIGKILL");
-                    resolve();
-                }, 3000);
-                this.process!.once("exit", () => {
-                    clearTimeout(timer);
-                    resolve();
-                });
+        const child = this.process;
+        this.process = null;
+        this.failPending("was stopped");
+        // No pid: it never started. An exit code or signal: it is already gone.
+        if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+
+        child.stdin?.end();
+        await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+                child.kill("SIGKILL");
+                resolve();
+            }, 3000);
+            child.once("exit", () => {
+                clearTimeout(timer);
+                resolve();
             });
-            this.process = null;
-        }
+        });
     }
 
     get isConnected(): boolean {

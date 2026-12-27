@@ -1,6 +1,7 @@
 import type {
     ServerCapabilities,
     MCPToolDefinition,
+    MCPToolsListResult,
     MCPToolCallResult,
     InitializeResult,
     JSONRPCRequest,
@@ -17,9 +18,12 @@ export type MCPTransportConfig =
     | ({ transport: "stdio" } & StdioTransportConfig)
     | ({ transport: "sse" } & SSETransportConfig);
 
+/** `npx` / `uvx` download the server the first time, so its first answer can take a while. */
+const STARTUP_TIMEOUT_MS = 60_000;
+
 interface Transport {
     connect(): Promise<void>;
-    send(request: JSONRPCRequest): Promise<JSONRPCResponse>;
+    send(request: JSONRPCRequest, timeoutMs?: number): Promise<JSONRPCResponse>;
     close(): Promise<void>;
     isConnected: boolean;
 }
@@ -59,11 +63,15 @@ export class MCPClient {
             transport = new SSETransport(rest);
         }
 
-        await transport.connect();
-
-        const client = new MCPClient(transport);
-        await client.initialize();
-        return client;
+        try {
+            await transport.connect();
+            const client = new MCPClient(transport);
+            await client.initialize();
+            return client;
+        } catch (error) {
+            await transport.close(); // or the server process would stay behind
+            throw error;
+        }
     }
 
     private async initialize(): Promise<void> {
@@ -73,15 +81,13 @@ export class MCPClient {
             method: "initialize",
             params: {
                 protocolVersion: MCP_PROTOCOL_VERSION,
-                capabilities: {
-                    roots: { listChanged: false },
-                },
+                capabilities: {},
                 clientInfo: {
                     name: "pantheon",
                     version: PANTHEON_VERSION,
                 },
             },
-        });
+        }, STARTUP_TIMEOUT_MS);
 
         if (response.error) {
             throw new Error(`MCP initialize failed: ${response.error.message}`);
@@ -110,19 +116,29 @@ export class MCPClient {
             throw new Error("MCPClient is not connected");
         }
 
-        const response = await this.transport.send({
-            jsonrpc: "2.0",
-            id: nextId(),
-            method: "tools/list",
-            params: {},
-        });
+        // The server may hand the list out in pages
+        const tools: MCPToolDefinition[] = [];
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+        do {
+            const response = await this.transport.send({
+                jsonrpc: "2.0",
+                id: nextId(),
+                method: "tools/list",
+                params: cursor === undefined ? {} : { cursor },
+            });
 
-        if (response.error) {
-            throw new Error(`tools/list failed: ${response.error.message}`);
-        }
+            if (response.error) {
+                throw new Error(`tools/list failed: ${response.error.message}`);
+            }
 
-        const result = response.result as { tools: MCPToolDefinition[] };
-        return result.tools ?? [];
+            const result = response.result as MCPToolsListResult;
+            tools.push(...(result.tools ?? []));
+            cursor = result.nextCursor;
+            if (cursor !== undefined && seen.has(cursor)) break; // a server that repeats itself
+            if (cursor !== undefined) seen.add(cursor);
+        } while (cursor !== undefined);
+        return tools;
     }
 
     /** Invoke a tool on the MCP server */

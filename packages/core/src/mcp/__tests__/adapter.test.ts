@@ -47,6 +47,35 @@ describe("mcpToolToDefinition()", () => {
         expect(def.parameters.properties["n"]?.type).toBe("number");
     });
 
+    it("keeps what the server says about nested and nullable values", () => {
+        const files = {
+            type: "array", description: "Files",
+            items: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+        };
+        const assignee = { anyOf: [{ type: "string" }, { type: "null" }], default: null, description: "Who" };
+        const def = mcpToolToDefinition({
+            name: "push",
+            inputSchema: {
+                type: "object",
+                properties: { files, assignee, tags: { type: "array" }, anything: {}, author: { $ref: "#/$defs/User" } },
+                $defs: { User: { type: "object" } },
+            } as MCPToolDefinition["inputSchema"],
+        }, "test");
+
+        expect(def.parameters).toEqual({
+            type: "object",
+            required: [],
+            $defs: { User: { type: "object" } },
+            properties: {
+                files,
+                assignee,
+                tags: { type: "array", items: {}, description: "Parameter: tags" },
+                anything: { type: "string", description: "Parameter: anything" },
+                author: { $ref: "#/$defs/User", description: "Parameter: author" },
+            },
+        });
+    });
+
     it("defaults description when missing", () => {
         const tool: MCPToolDefinition = {
             name: "no_desc",

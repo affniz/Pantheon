@@ -81,7 +81,7 @@ export { DebuggerAgent } from "./orchestrator/debugger.js";
 export type { DebuggerConfig, DebuggerResult } from "./orchestrator/debugger.js";
 export { ReviewerAgent } from "./orchestrator/reviewer.js";
 export type { ReviewerConfig, ReviewResult } from "./orchestrator/reviewer.js";
-export { PluginRegistry, loadPlugin, discoverPlugins, installPlugin, uninstallPlugin, DEFAULT_PLUGINS_DIR, validateManifest, parseManifest } from "./plugins/index.js";
+export { PluginRegistry, mcpConnections, loadPlugin, discoverPlugins, installPlugin, uninstallPlugin, DEFAULT_PLUGINS_DIR, validateManifest, parseManifest } from "./plugins/index.js";
 export type { PluginManifest, PluginToolConfig, MCPServerConfig, LoadedPlugin, PluginInfo, PluginStatus, PluginTransport, PluginValidationResult } from "./plugins/index.js";
 export { MCPClient, StdioTransport, SSETransport, mcpToolToDefinition, createMCPTool, createMCPTools, MCP_VERSION } from "./mcp/index.js";
 export type { MCPTransportConfig, StdioTransportConfig, SSETransportConfig, MCPToolDefinition, MCPToolCallResult, ServerCapabilities } from "./mcp/index.js";

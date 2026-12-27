@@ -57,12 +57,12 @@ export class SSETransport {
         }
     }
 
-    async send(request: JSONRPCRequest): Promise<JSONRPCResponse> {
+    async send(request: JSONRPCRequest, timeoutMs?: number): Promise<JSONRPCResponse> {
         if (!this.connected) {
             throw new Error("SSETransport is not connected. Call connect() first.");
         }
 
-        const timeout = this.config.requestTimeout ?? 30_000;
+        const timeout = timeoutMs ?? this.config.requestTimeout ?? 30_000;
 
         const response = await fetch(this.config.url, {
             method: "POST",

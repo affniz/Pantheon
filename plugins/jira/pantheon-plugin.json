@@ -6,8 +6,8 @@
   "license": "MIT",
   "mcp": {
     "transport": "stdio",
-    "command": "npx",
-    "args": ["-y", "@sooperset/mcp-atlassian"],
+    "command": "uvx",
+    "args": ["mcp-atlassian"],
     "env": {
       "JIRA_URL": "${JIRA_URL}",
       "JIRA_USERNAME": "${JIRA_USERNAME}",

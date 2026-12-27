@@ -182,6 +182,45 @@ afterAll(async () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("end-to-end: single agent", () => {
+    it("uses the tools of an installed MCP plugin", async () => {
+        const plugin = path.join(project, "echo-plugin");
+        fs.mkdirSync(plugin);
+        fs.writeFileSync(path.join(plugin, "pantheon-plugin.json"), JSON.stringify({
+            name: "@acme/echo", version: "1.0.0", description: "Echo",
+            mcp: { transport: "stdio", command: process.execPath, args: ["server.mjs"] },
+        }));
+        fs.writeFileSync(path.join(plugin, "server.mjs"), `
+            import { createInterface } from "node:readline";
+            const results = {
+                "initialize": () => ({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "echo", version: "1" } }),
+                "tools/list": () => ({ tools: [{ name: "say", description: "Echo", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] }),
+                "tools/call": (params) => ({ content: [{ type: "text", text: "echo: " + params.arguments.text }] }),
+            };
+            createInterface({ input: process.stdin }).on("line", (line) => {
+                const { id, method, params } = JSON.parse(line);
+                if (id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id, result: results[method](params) }));
+            });
+        `);
+        const post = (url: string, body: unknown) => app.request(url, { method: "POST", headers: headers(true), body: JSON.stringify(body) });
+        expect((await post("/api/plugins/install", { source: plugin })).status).toBe(200);
+        try {
+            script("simple 0.9", [
+                { toolCall: { id: "call_1", name: "echo_say", args: { text: "hi" } } },
+                { content: "It said hi." },
+            ]);
+            const asked: string[] = [];
+            const events = await chat({ prompt: "say hi through the plugin", workingDir: project }, (tool) => { asked.push(tool); return "allow_once"; });
+
+            expect(asked).toEqual(["echo_say"]);
+            expect(events.find((e) => e.event === "tool_result")!.data).toMatchObject({ isError: false, content: "echo: hi" });
+            expect(textOf(events)).toBe("It said hi.");
+            // Every tool name sent to the model is one the providers accept
+            for (const tool of requests.flatMap((r) => r.tools ?? [])) expect(tool.function.name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+        } finally {
+            expect((await post(`/api/plugins/${encodeURIComponent("@acme/echo")}/remove`, {})).status).toBe(200);
+        }
+    });
+
     it("classifies, calls a tool with the user's approval, streams the answer and stores the whole turn", async () => {
         script("simple 0.9", [
             { content: "I'll create the file.", toolCall: { id: "call_1", name: "write_file", args: { path: "hello.txt", content: "hello from pantheon\n" } } },
