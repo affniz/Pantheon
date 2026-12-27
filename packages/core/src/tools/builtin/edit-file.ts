@@ -2,6 +2,12 @@ import * as fs from "node:fs";
 import type { Tool } from "../tool-registry.js";
 import type { Sandbox } from "../../sandbox/sandbox.js";
 
+/**
+ * The edit was not made. Thrown rather than returned so that `guardWrite` does not
+ * record the file as written by this agent; `execute` turns it into the answer.
+ */
+class EditNotApplied extends Error {}
+
 export const editFileTool: Tool = {
     definition: {
         name: "edit_file",
@@ -24,7 +30,7 @@ export const editFileTool: Tool = {
                     description:
                         "The exact string to find and replace. Must match the file content exactly " +
                         "(including whitespace and line endings). The edit will fail if this string " +
-                        "is not found — read the file first if unsure of the exact content.",
+                        "is not found — read the file first if unsure of the exact content. Must not be empty.",
                 },
                 replacementContent: {
                     type: "string",
@@ -48,6 +54,15 @@ export const editFileTool: Tool = {
         if (typeof targetContent !== "string") {
             return "Error: 'targetContent' argument must be a string.";
         }
+        // Every string contains the empty string at position 0, so this would "succeed"
+        // by inserting the replacement at the top of the file.
+        if (targetContent === "") {
+            return (
+                "Error: 'targetContent' must not be empty, and the file was not changed. " +
+                "To add text, use the existing line next to it as targetContent and repeat that line in replacementContent. " +
+                "To fill an empty file, use write_file."
+            );
+        }
         if (typeof replacementContent !== "string") {
             return "Error: 'replacementContent' argument must be a string.";
         }
@@ -64,16 +79,16 @@ export const editFileTool: Tool = {
                     original = fs.readFileSync(resolved, "utf-8");
                 } catch (readError) {
                     const message = readError instanceof Error ? readError.message : String(readError);
-                    return `Error reading file: ${message}`;
+                    throw new EditNotApplied(`Error reading file: ${message}`);
                 }
 
                 // Check that targetContent is present
                 const idx = original.indexOf(targetContent);
                 if (idx === -1) {
-                    return (
+                    throw new EditNotApplied(
                         `Error: targetContent not found in ${resolved}. ` +
                         `The string you provided does not exist verbatim in the file. ` +
-                        `Use read_file to inspect the current contents and try again.`
+                        `Use read_file to inspect the current contents and try again.`,
                     );
                 }
 
@@ -94,6 +109,7 @@ export const editFileTool: Tool = {
                 );
             });
         } catch (error) {
+            if (error instanceof EditNotApplied) return error.message;
             const message = error instanceof Error ? error.message : String(error);
             return `Error editing file: ${message}`;
         }
