@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 
@@ -9,6 +9,8 @@ export interface ExecResult {
     /** Process exit code (1 when the process could not be started or was killed). */
     exitCode: number;
     timedOut: boolean;
+    /** Set when the command was stopped because it printed more than `maxBuffer`. */
+    outputLimitExceeded?: true;
     /** Set when the command never ran (shell or docker binary missing, image pull failed, …). */
     spawnError?: string;
 }
@@ -96,17 +98,121 @@ function findShell(): string {
     return "/bin/sh";
 }
 
+/** Process groups of the commands running right now, so none outlives this process. */
+const liveGroups = new Set<ChildProcess>();
+let exitHookInstalled = false;
+
+/** Signal a command and everything it started (`npm test` → vitest → its workers …). */
+function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+    if (child.pid === undefined) return;
+    try {
+        // A negative pid addresses the whole process group; Windows has none
+        if (process.platform === "win32") child.kill(signal);
+        else process.kill(-child.pid, signal);
+    } catch {
+        // Already gone
+    }
+}
+
+/** How long a command has to clean up after SIGTERM before it is killed outright. */
+const KILL_GRACE_MS = 2000;
+
+/** setTimeout fires at once for anything longer than this. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * Run a command as the leader of its own process group. `execFile`'s timeout signals
+ * only the process it started — here the shell — which leaves the command's own
+ * children running, e.g. a hung test runner still using the CPU and holding its port.
+ */
+function runGroup(
+    bin: string,
+    args: string[],
+    options: { cwd: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv },
+): Promise<ExecResult> {
+    return new Promise((resolve) => {
+        const child = spawn(bin, args, {
+            cwd: options.cwd,
+            env: options.env,
+            stdio: ["pipe", "pipe", "pipe"],
+            detached: process.platform !== "win32",
+        });
+        liveGroups.add(child);
+        if (!exitHookInstalled) {
+            exitHookInstalled = true;
+            // Being in their own group, they would not get a Ctrl-C meant for this process
+            process.on("exit", () => {
+                for (const running of liveGroups) killGroup(running, "SIGKILL");
+            });
+        }
+
+        let stoppedBy: "timeout" | "output" | undefined;
+        let killTimer: NodeJS.Timeout | undefined;
+        let settled = false;
+
+        const settle = (result: Partial<ExecResult>) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            clearTimeout(killTimer);
+            liveGroups.delete(child);
+            resolve({
+                stdout: Buffer.concat(stdout.chunks).toString("utf-8"),
+                stderr: Buffer.concat(stderr.chunks).toString("utf-8"),
+                exitCode: 1,
+                timedOut: stoppedBy === "timeout",
+                ...(stoppedBy === "output" ? { outputLimitExceeded: true as const } : {}),
+                ...result,
+            });
+        };
+
+        const stop = (reason: "timeout" | "output") => {
+            if (stoppedBy) return;
+            stoppedBy = reason;
+            killGroup(child, "SIGTERM");
+            killTimer = setTimeout(() => {
+                killGroup(child, "SIGKILL");
+                // Answer even if a process that left the group still holds the pipes open
+                child.stdout.destroy();
+                child.stderr.destroy();
+                settle({});
+            }, KILL_GRACE_MS);
+        };
+
+        const collect = (stream: NodeJS.ReadableStream) => {
+            const kept = { chunks: [] as Buffer[], size: 0 };
+            stream.on("data", (chunk: Buffer) => {
+                const room = options.maxBuffer - kept.size;
+                if (room > 0) kept.chunks.push(chunk.subarray(0, room));
+                kept.size += chunk.length;
+                if (kept.size > options.maxBuffer) stop("output");
+            });
+            return kept;
+        };
+        const stdout = collect(child.stdout);
+        const stderr = collect(child.stderr);
+
+        const timer = setTimeout(() => stop("timeout"), Math.min(options.timeout, MAX_TIMER_MS));
+
+        // ENOENT / EACCES: the binary itself could not be started
+        child.on("error", (error) => settle({ spawnError: error.message }));
+        child.on("close", (code) => {
+            // The shell and its output are done, but a child that ignored SIGTERM may not be
+            if (stoppedBy) killGroup(child, "SIGKILL");
+            settle({ exitCode: stoppedBy ? code || 1 : code ?? 1 });
+        });
+    });
+}
+
 /** Runs commands directly on the machine Pantheon runs on (the local single-user default). */
 export class HostExecutor implements CommandExecutor {
     readonly kind = "host" as const;
-    private exec: ExecFileFn;
 
-    constructor(exec: ExecFileFn = execFile) {
-        this.exec = exec;
-    }
+    /** @param shell POSIX shell the commands run in (overridden in tests) */
+    constructor(private readonly shell: string = findShell()) {}
 
     run({ command, cwd, timeoutMs, maxBuffer }: ExecRequest): Promise<ExecResult> {
-        return runProcess(this.exec, findShell(), ["-c", command], {
+        return runGroup(this.shell, ["-c", command], {
             cwd,
             timeout: timeoutMs,
             maxBuffer: maxBuffer ?? 1024 * 1024,
