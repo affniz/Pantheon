@@ -126,7 +126,7 @@ sandbox:
     cpus: 2
 ```
 
-Each `shell` command — and the reviewer's `tsc` / test run — then executes in its own container that sees only the project directory (mounted at the same path), has no network, none of the server's environment variables, no Linux capabilities, a read-only root filesystem, and memory/CPU/process limits; it is removed afterwards and killed on timeout. File tools (`read_file`, `write_file`, `edit_file`, `list_directory`, `grep`) do not execute project code and stay path-jailed on the host. If the Pantheon server itself runs in Docker, it needs access to a Docker daemon for this mode.
+Each `shell` command — and the reviewer's `tsc` / test run — then executes in its own container that sees only the project directory (mounted at the same path), has no network, none of the server's environment variables, no Linux capabilities, a read-only root filesystem, and memory/CPU/process limits; it is removed afterwards and killed on timeout. (On the host, a timeout likewise stops the command together with everything it started.) File tools (`read_file`, `write_file`, `edit_file`, `list_directory`, `grep`) do not execute project code and stay path-jailed on the host. If the Pantheon server itself runs in Docker, it needs access to a Docker daemon for this mode.
 
 ---
 

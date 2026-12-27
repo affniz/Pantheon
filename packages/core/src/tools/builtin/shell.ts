@@ -35,7 +35,7 @@ export const shellTool: Tool = {
         }
 
         const timeout =
-            typeof args["timeout"] === "number"
+            typeof args["timeout"] === "number" && args["timeout"] > 0
                 ? args["timeout"]
                 : sandbox.shellTimeout;
 
@@ -62,6 +62,9 @@ export const shellTool: Tool = {
         }
         if (result.timedOut) {
             parts.push(`\nProcess killed (timeout after ${timeout}ms)`);
+        }
+        if (result.outputLimitExceeded) {
+            parts.push("\nProcess stopped (it printed more output than can be kept)");
         }
         // Output is returned even on failure — many commands use a non-zero exit
         // code for a perfectly valid answer (e.g. grep with no matches).

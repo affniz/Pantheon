@@ -2,10 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { execFile } from "node:child_process";
+import { execFileSync, type execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { DockerExecutor, HostExecutor, filterEnv } from "../executor.js";
 import { Sandbox } from "../sandbox.js";
 import { shellTool } from "../../tools/builtin/shell.js";
+
+const TSX = fileURLToPath(new URL("../../../../server/node_modules/.bin/tsx", import.meta.url));
 
 type ExecFile = typeof execFile;
 interface Call { bin: string; args: string[]; options: { cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv } }
@@ -66,10 +69,56 @@ describe("HostExecutor", () => {
     });
 
     it("reports a missing shell as a spawn error instead of throwing", async () => {
-        const { exec } = fakeExec(() => ({ error: { code: "ENOENT", message: "spawn /bin/sh ENOENT" } }));
-        const result = await new HostExecutor(exec).run({ command: "ls", cwd: tmpDir, timeoutMs: 1000 });
+        const result = await new HostExecutor("/no/such/sh").run({ command: "ls", cwd: tmpDir, timeoutMs: 1000 });
         expect(result.spawnError).toContain("ENOENT");
         expect(result.exitCode).toBe(1);
+    });
+
+    const isRunning = (pid: number) => {
+        try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    const pidIn = (file: string) => Number(fs.readFileSync(path.join(tmpDir, file), "utf-8"));
+
+    it("stops everything the command started when it times out", async () => {
+        // A grandchild, as in `npm test` → vitest. The trailing `true` keeps sh from exec'ing it.
+        const result = await new HostExecutor().run({
+            command: `echo started; sh -c 'echo $$ > child.pid; sleep 30; true'; true`, cwd: tmpDir, timeoutMs: 500,
+        });
+        expect(result).toMatchObject({ stdout: "started\n", timedOut: true });
+        expect(result.exitCode).not.toBe(0);
+        await vi.waitFor(() => expect(isRunning(pidIn("child.pid"))).toBe(false));
+    });
+
+    it("kills a command that ignores the request to stop", async () => {
+        const started = Date.now();
+        const result = await new HostExecutor().run({
+            command: `sh -c 'trap "" TERM; echo $$ > child.pid; while :; do sleep 1; done'; true`, cwd: tmpDir, timeoutMs: 500,
+        });
+        expect(result.timedOut).toBe(true);
+        expect(Date.now() - started).toBeLessThan(10_000);
+        await vi.waitFor(() => expect(isRunning(pidIn("child.pid"))).toBe(false));
+    });
+
+    it("stops a command that prints without end, and does not call that a timeout", async () => {
+        const result = await new HostExecutor().run({
+            command: "sh -c 'echo $$ > child.pid; yes'; true", cwd: tmpDir, timeoutMs: 20_000, maxBuffer: 1000,
+        });
+        expect(result.stdout).toHaveLength(1000);
+        expect(result).toMatchObject({ timedOut: false, outputLimitExceeded: true });
+        expect(result.exitCode).not.toBe(0);
+        await vi.waitFor(() => expect(isRunning(pidIn("child.pid"))).toBe(false));
+    });
+
+    it("leaves no command running when Pantheon itself exits", async () => {
+        const script = path.join(tmpDir, "run.ts");
+        const executor = new URL("../executor.ts", import.meta.url).href;
+        fs.writeFileSync(script, `
+            import { HostExecutor } from ${JSON.stringify(executor)};
+            void new HostExecutor().run({ command: "sh -c 'echo $$ > child.pid; sleep 30; true'; true", cwd: ${JSON.stringify(tmpDir)}, timeoutMs: 60_000 });
+            setTimeout(() => process.exit(0), 1000);
+        `);
+        execFileSync(TSX, [script], { stdio: "ignore" });
+        await vi.waitFor(() => expect(isRunning(pidIn("child.pid"))).toBe(false));
     });
 });
 
