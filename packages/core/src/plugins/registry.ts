@@ -131,25 +131,6 @@ export class PluginRegistry {
         return successCount;
     }
 
-    /** Gracefully shut down all active plugins (e.g. close MCP connections). */
-    async shutdown(): Promise<void> {
-        for (const [name, plugin] of this.plugins) {
-            if (plugin.mcpClient) {
-                try {
-                    const client = plugin.mcpClient as { close: () => Promise<void> };
-                    await client.close();
-                    process.stderr.write(`[plugins] Closed MCP connection for "${name}"\n`);
-                } catch (error) {
-                    process.stderr.write(
-                        `[plugins] Error closing MCP connection for "${name}": ${
-                            error instanceof Error ? error.message : String(error)
-                        }\n`
-                    );
-                }
-            }
-        }
-    }
-
     /** The plugins directory this registry is backed by */
     get directory(): string {
         return this.pluginsDir;

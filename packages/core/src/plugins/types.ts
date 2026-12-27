@@ -1,4 +1,5 @@
 import type { Tool } from "../tools/tool-registry.js";
+import type { MCPClient } from "../mcp/client.js";
 import type { ToolParameter } from "@pantheon/shared";
 
 export interface PluginToolConfig {
@@ -24,13 +25,17 @@ export interface MCPServerConfig {
     args?: string[];
     /** For SSE transport: URL of the remote MCP server */
     url?: string;
-    /** Environment variables to pass to the MCP subprocess */
+    /**
+     * Environment variables to pass to the MCP subprocess. `${NAME}` here, in `args` and
+     * in `url` is replaced by that variable's value.
+     */
     env?: Record<string, string>;
 }
 
 export interface PluginEnvSpec {
     description: string;
     required: boolean;
+    /** Value for the plugin's MCP server when the variable is not set */
     default?: string;
 }
 
@@ -63,7 +68,7 @@ export interface LoadedPlugin {
     /** Resolved Tool instances registered from this plugin */
     tools: Tool[];
     /** Active MCP client (if this plugin provides an MCP server) */
-    mcpClient?: unknown; // typed as MCPClient when mcp module is imported
+    mcpClient?: MCPClient;
 }
 
 export interface PluginInfo {

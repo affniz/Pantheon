@@ -3,8 +3,12 @@ import * as path from "node:path";
 import * as os from "node:os";
 import type { LoadedPlugin, PluginManifest } from "./types.js";
 import { parseManifest } from "./manifest.js";
+import { pluginToolName } from "./tool-names.js";
 import { ToolRegistry } from "../tools/tool-registry.js";
 import type { Sandbox } from "../sandbox/sandbox.js";
+import { createMCPTools } from "../mcp/adapter.js";
+import type { MCPClient, MCPTransportConfig } from "../mcp/client.js";
+import { mcpConnections } from "./mcp-connections.js";
 
 /** Default directory where plugins are installed */
 export const DEFAULT_PLUGINS_DIR = path.join(os.homedir(), ".pantheon", "plugins");
@@ -13,7 +17,8 @@ const MANIFEST_FILENAME = "pantheon-plugin.json";
 
 /**
  * Load a single plugin from a directory.
- * Reads and validates the manifest, then resolves inline tool handlers.
+ * Reads and validates the manifest, resolves inline tool handlers, and connects to the
+ * plugin's MCP server (if it has one) to discover the tools it offers.
  */
 export async function loadPlugin(pluginDir: string, sandbox: Sandbox): Promise<LoadedPlugin> {
     const manifestPath = path.join(pluginDir, MANIFEST_FILENAME);
@@ -25,8 +30,8 @@ export async function loadPlugin(pluginDir: string, sandbox: Sandbox): Promise<L
     const raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as unknown;
     const manifest = parseManifest(raw);
 
-    // Validate required env vars are present
-    if (manifest.env) {
+    // Validate required env vars are present (an MCP server is not started without them)
+    if (manifest.env && !manifest.mcp) {
         const missingVars: string[] = [];
         for (const [key, spec] of Object.entries(manifest.env)) {
             if (spec.required && !process.env[key] && !spec.default) {
@@ -76,12 +81,65 @@ export async function loadPlugin(pluginDir: string, sandbox: Sandbox): Promise<L
         }
     }
 
+    let mcpClient: MCPClient | undefined;
+    if (manifest.mcp) {
+        const { client, tools } = await mcpConnections.get(path.resolve(pluginDir), mcpConfig(manifest, manifest.mcp, pluginDir));
+        mcpClient = client;
+        for (const tool of createMCPTools(client, tools, manifest.name)) {
+            const name = pluginToolName(manifest.name, tool.definition.name);
+            toolRegistry.register({ ...tool, definition: { ...tool.definition, name } });
+        }
+    }
+
     return {
         manifest,
         directory: path.resolve(pluginDir),
         status: "active",
         tools: toolRegistry.list(),
+        ...(mcpClient ? { mcpClient } : {}),
     };
+}
+
+/**
+ * The manifest's `mcp` block with every `${VAR}` filled in from the environment, or from
+ * the variable's `default` under the manifest's `env`.
+ * @throws when a variable the server needs is not set, naming it: started without it, the
+ * server would fail in its own words, or list its tools and then fail on every call.
+ */
+function mcpConfig(manifest: PluginManifest, mcp: NonNullable<PluginManifest["mcp"]>, pluginDir: string): MCPTransportConfig {
+    const declared = manifest.env ?? {};
+    const valueOf = (name: string) => process.env[name] || declared[name]?.default;
+
+    const missing = new Set(Object.keys(declared).filter((name) => declared[name]!.required && !valueOf(name)));
+    const expand = (text: string) =>
+        text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
+            const value = valueOf(name);
+            if (!value && declared[name]?.required !== false) missing.add(name);
+            return value ?? "";
+        });
+
+    // The server does not inherit this process's credentials (see StdioTransport), so
+    // pass on the variables the plugin says it uses.
+    const env: Record<string, string> = {};
+    for (const name of Object.keys(declared)) {
+        const value = valueOf(name);
+        if (value) env[name] = value;
+    }
+    for (const [name, template] of Object.entries(mcp.env ?? {})) {
+        const value = expand(template);
+        // An optional variable that is not set stays unset instead of becoming ""
+        if (value || !template) env[name] = value;
+    }
+
+    const config: MCPTransportConfig = mcp.transport === "stdio"
+        ? { transport: "stdio", command: mcp.command!, args: (mcp.args ?? []).map(expand), env, cwd: path.resolve(pluginDir) }
+        : { transport: "sse", url: expand(mcp.url!) };
+
+    if (missing.size > 0) {
+        const names = [...missing].map((name) => (declared[name] ? `${name} (${declared[name].description})` : name));
+        throw new Error(`Not connected, because these environment variables are not set: ${names.join(", ")}. Set them and restart the Pantheon server.`);
+    }
+    return config;
 }
 
 /**
@@ -94,17 +152,16 @@ export async function discoverPlugins(pluginsDir: string, sandbox: Sandbox): Pro
     }
 
     const entries = fs.readdirSync(pluginsDir, { withFileTypes: true });
-    const plugins: LoadedPlugin[] = [];
 
-    for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+    // All at once: MCP servers take a while to start, and do not depend on each other
+    const plugins = await Promise.all(entries.map(async (entry): Promise<LoadedPlugin | undefined> => {
+        if (!entry.isDirectory()) return undefined;
         const pluginDir = path.join(pluginsDir, entry.name);
         const manifestPath = path.join(pluginDir, MANIFEST_FILENAME);
-        if (!fs.existsSync(manifestPath)) continue;
+        if (!fs.existsSync(manifestPath)) return undefined;
 
         try {
-            const plugin = await loadPlugin(pluginDir, sandbox);
-            plugins.push(plugin);
+            return await loadPlugin(pluginDir, sandbox);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             process.stderr.write(`[plugins] Failed to load plugin from ${pluginDir}: ${message}\n`);
@@ -112,20 +169,20 @@ export async function discoverPlugins(pluginsDir: string, sandbox: Sandbox): Pro
             try {
                 const raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as unknown;
                 const manifest = raw as Partial<PluginManifest>;
-                plugins.push({
+                return {
                     manifest: { name: manifest.name ?? entry.name, version: manifest.version ?? "unknown", description: manifest.description ?? "" },
                     directory: pluginDir,
                     status: "error",
                     error: message,
                     tools: [],
-                });
+                };
             } catch {
-                // Can't even read manifest — skip entirely
+                return undefined; // Can't even read manifest — skip entirely
             }
         }
-    }
+    }));
 
-    return plugins;
+    return plugins.filter((plugin) => plugin !== undefined);
 }
 
 /**
@@ -138,10 +195,10 @@ export async function installPlugin(source: string, pluginsDir: string): Promise
 
     const isLocalPath = source.startsWith(".") || source.startsWith("/") || source.startsWith("~");
 
-    if (isLocalPath) {
-        return installLocalPlugin(source, pluginsDir);
-    }
-    return installNpmPlugin(source, pluginsDir);
+    const installed = await (isLocalPath ? installLocalPlugin(source, pluginsDir) : installNpmPlugin(source, pluginsDir));
+    // A reinstall: let the next use start the new version's server
+    await mcpConnections.close(path.resolve(installed));
+    return installed;
 }
 
 async function installLocalPlugin(sourcePath: string, pluginsDir: string): Promise<string> {
@@ -242,7 +299,9 @@ export function uninstallPlugin(pluginName: string, pluginsDir: string): void {
             const raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as unknown;
             const manifest = raw as Partial<PluginManifest>;
             if (manifest.name === pluginName) {
-                fs.rmSync(path.join(pluginsDir, entry.name), { recursive: true, force: true });
+                const pluginDir = path.join(pluginsDir, entry.name);
+                void mcpConnections.close(path.resolve(pluginDir));
+                fs.rmSync(pluginDir, { recursive: true, force: true });
                 process.stderr.write(`[plugins] Uninstalled "${pluginName}"\n`);
                 return;
             }

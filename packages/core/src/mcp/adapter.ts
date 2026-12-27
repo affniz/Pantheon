@@ -14,24 +14,22 @@ export function mcpToolToDefinition(
 ): Tool["definition"] {
     const inputSchema = mcpTool.inputSchema;
 
-    // Convert MCP input schema properties to Pantheon ToolParameter format
     const properties: Record<string, ToolParameter> = {};
-    const rawProps = inputSchema.properties ?? {};
+    for (const [key, val] of Object.entries(inputSchema.properties ?? {})) {
+        properties[key] = convertProperty(key, val);
+    }
 
-    for (const [key, val] of Object.entries(rawProps)) {
-        const prop = val as Record<string, unknown>;
-        properties[key] = {
-            type: normalizeParamType(prop.type as string),
-            description: typeof prop.description === "string" ? prop.description : `Parameter: ${key}`,
-            ...(Array.isArray(prop.enum) ? { enum: prop.enum as string[] } : {}),
-            ...(prop.items !== undefined ? { items: convertItems(prop.items) } : {}),
-        };
+    // Properties may refer to shared definitions at the top of the schema
+    const shared: Record<string, unknown> = {};
+    for (const key of ["$defs", "definitions"]) {
+        if (key in inputSchema) shared[key] = (inputSchema as Record<string, unknown>)[key];
     }
 
     return {
         name: mcpTool.name,
         description: mcpTool.description ?? `Tool provided by ${pluginName}`,
         parameters: {
+            ...shared,
             type: "object",
             properties,
             required: inputSchema.required ?? [],
@@ -80,7 +78,7 @@ export function createMCPTools(
 function formatMCPResult(result: MCPToolCallResult): string {
     const parts: string[] = [];
 
-    for (const block of result.content) {
+    for (const block of result.content ?? []) {
         parts.push(formatContentBlock(block));
     }
 
@@ -113,13 +111,19 @@ function normalizeParamType(type: string | undefined): ToolParameter["type"] {
     }
 }
 
-function convertItems(items: unknown): ToolParameter {
-    if (!items || typeof items !== "object") {
-        return { type: "string", description: "Item" };
-    }
-    const i = items as Record<string, unknown>;
+/**
+ * Keep the property as the server wrote it, so the model sees what the server will
+ * accept: the fields of nested objects, unions such as "string or null", limits,
+ * defaults. Only what Pantheon's own type requires is filled in.
+ */
+function convertProperty(key: string, val: unknown): ToolParameter {
+    const prop = (val && typeof val === "object" ? val : {}) as Record<string, unknown>;
+    const describesType = ["type", "anyOf", "oneOf", "allOf", "$ref", "enum", "const"].some((k) => k in prop);
     return {
-        type: normalizeParamType(i.type as string),
-        description: typeof i.description === "string" ? i.description : "Item",
-    };
+        ...prop,
+        ...(typeof prop.type === "string" || !describesType ? { type: normalizeParamType(prop.type as string | undefined) } : {}),
+        // An array without `items` is rejected by the model providers
+        ...(prop.type === "array" && prop.items === undefined ? { items: {} } : {}),
+        description: typeof prop.description === "string" ? prop.description : `Parameter: ${key}`,
+    } as ToolParameter;
 }

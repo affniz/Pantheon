@@ -167,6 +167,9 @@ export async function pluginsInfo(name: string): Promise<void> {
         console.log(`  ${dim(info.description)}`);
         console.log(`  ${dim("Status:")} ${info.status === "active" ? success("active") : error(info.status)}`);
         console.log(`  ${dim("Directory:")} ${directory}`);
+        if (info.error) {
+            console.log(`  ${error("Error: " + info.error)}`);
+        }
         console.log("");
 
         if (tools && tools.length > 0) {
@@ -178,8 +181,8 @@ export async function pluginsInfo(name: string): Promise<void> {
                 console.log(`    ${dim(tool.description)}`);
             }
             console.log("");
-        } else {
-            console.log(`  ${dim("No tools available (MCP tools are discovered at runtime)")}`);
+        } else if (!info.error) {
+            console.log(`  ${dim("This plugin offers no tools.")}`);
             console.log("");
         }
     } catch (err) {

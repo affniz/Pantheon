@@ -2,7 +2,7 @@
 try { (process as any).loadEnvFile(); } catch { /* no .env — ok */ }
 
 import { serve } from "@hono/node-server";
-import { initDb, closeDb, dialectOf, describeTarget, resolveDatabaseTarget, TraceCollector, Sandbox, loadConfig } from "@pantheon/core";
+import { initDb, closeDb, dialectOf, describeTarget, resolveDatabaseTarget, TraceCollector, Sandbox, loadConfig, mcpConnections } from "@pantheon/core";
 import { app, injectWebSocket } from "./app.js";
 import { getAuthConfig } from "./auth/config.js";
 import { closeAllWebSockets } from "./routes/ws.js";
@@ -73,7 +73,7 @@ const server = serve(
 
 injectWebSocket(server);
 
-// Graceful shutdown — stop accepting requests, flush buffered trace spans, then
+// Graceful shutdown — stop accepting requests, stop the plugins' MCP servers, flush buffered trace spans, then
 // close the database (releases the SQLite WAL / returns Postgres connections).
 let shuttingDown = false;
 const shutdown = (signal: string) => {
@@ -82,9 +82,11 @@ const shutdown = (signal: string) => {
     process.stdout.write(`\n[server] received ${signal}, shutting down...\n`);
     // Force-exit after 5 seconds if graceful close hangs
     setTimeout(() => process.exit(1), 5000).unref();
+    const pluginsClosed = mcpConnections.closeAll();
     closeAllWebSockets(); // long-lived connections would otherwise keep server.close() waiting
     server.close(() => {
-        TraceCollector.flush()
+        pluginsClosed
+            .then(() => TraceCollector.flush())
             .then(() => closeDb())
             .catch(() => {})
             .finally(() => {

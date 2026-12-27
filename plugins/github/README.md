@@ -16,7 +16,7 @@ pantheon plugins install ./plugins/github
 
 ## Available Tools
 
-Tools are auto-discovered from the MCP server on startup:
+Tools are auto-discovered from the MCP server on startup, and prefixed with `github_` (the model calls `github_create_issue`):
 
 | Tool | Description |
 |------|-------------|
