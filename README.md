@@ -492,6 +492,7 @@ When the agent calls tools, you'll see inline prompts:
 - [Node.js](https://nodejs.org/) v20+
 - [pnpm](https://pnpm.io/) v9+
 - [Docker](https://www.docker.com/)
+- [ripgrep](https://github.com/BurntSushi/ripgrep#installation) (`rg`) — the agent's code search uses it (`brew install ripgrep` / `apt install ripgrep`)
 - A [Groq API key](https://console.groq.com/) (free) — **required** for routing classifier
 - A [DeepSeek API key](https://platform.deepseek.com/) — **optional** (enables orchestration and coding agents; without it, complex prompts fall back to Groq)
 

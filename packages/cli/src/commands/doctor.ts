@@ -55,6 +55,21 @@ function checkPnpm(): CheckResult {
     }
 }
 
+/** The agent's `grep` tool runs `rg`; without it the agent cannot search the project. */
+function checkRipgrep(): CheckResult {
+    try {
+        const out = execFileSync("rg", ["--version"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+        return { label: "ripgrep", passed: true, value: "v" + (out.split("\n")[0] ?? "").replace(/^ripgrep\s+/, "") };
+    } catch {
+        return {
+            label: "ripgrep",
+            passed: false,
+            warning: true,
+            hint: "rg not found, so the agent's code search does not work. Run: brew install ripgrep (or apt install ripgrep)",
+        };
+    }
+}
+
 function checkDocker(): CheckResult {
     try {
         execSync("docker info", { stdio: "pipe", timeout: 5000 });
@@ -179,6 +194,7 @@ export async function doctorCommand(): Promise<void> {
 
     results.push(checkNodeVersion());
     results.push(checkPnpm());
+    results.push(checkRipgrep());
     results.push(checkDocker());
     results.push(await checkDatabase());
     results.push(await checkGateway());
