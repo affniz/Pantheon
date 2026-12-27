@@ -125,6 +125,63 @@ describe("grep tool", () => {
         expect(mdResult).not.toContain("code.ts");
     });
 
+    describe("when rg cannot give a complete answer", () => {
+        const realPath = process.env["PATH"];
+        let binDir: string;
+
+        beforeEach(() => {
+            binDir = fs.mkdtempSync(path.join(os.tmpdir(), "grep-bin-"));
+            process.env["PATH"] = binDir;
+        });
+        afterEach(() => {
+            process.env["PATH"] = realPath;
+            fs.rmSync(binDir, { recursive: true, force: true });
+        });
+
+        /** Put a stand-in `rg` on the PATH (and nothing else) */
+        const fakeRg = (script: string) =>
+            fs.writeFileSync(path.join(binDir, "rg"), `#!/bin/sh\nPATH=/usr/bin:/bin\n${script}\n`, { mode: 0o755 });
+        const search = (box = sandbox) => grepTool.execute({ pattern: "needle" }, box);
+
+        it("says that ripgrep is missing", async () => {
+            const result = await search();
+            expect(result).toMatch(/^Error: nothing was searched.*ripgrep.*not installed/);
+            expect(result).not.toContain("No matches");
+        });
+
+        it("says that the search timed out, and keeps what was found", async () => {
+            const quick = new Sandbox({
+                projectRoot: tmpDir, maxOutputSize: 1000, shellTimeout: 1000, allowlist: { enabled: true, entries: [] },
+            });
+            fakeRg("exec sleep 20");
+            expect(await search(quick)).toMatch(/^Error: the search was stopped after 1s/);
+
+            fakeRg("echo 'a.ts:1:needle'; exec sleep 20");
+            expect(await search(quick)).toMatch(/^a\.ts:1:needle\n\n\[Incomplete: the search was stopped/);
+        });
+
+        it("returns the first matches when there are too many to hold", async () => {
+            fakeRg("exec yes 'a.ts:1:needle'");
+            const result = await search();
+            expect(result).toMatch(/^a\.ts:1:needle\n/);
+            expect(result).toMatch(/\[Output truncated — too many matches/);
+            expect(result.length).toBeLessThan(51_000);
+        });
+
+        it("reports an rg error as an error, or next to the matches it did find", async () => {
+            fakeRg("echo 'regex parse error: unclosed group' >&2; exit 2");
+            expect(await search()).toBe("Error: the search failed: regex parse error: unclosed group");
+
+            fakeRg("echo 'a.ts:1:needle'; echo 'secret: Permission denied' >&2; exit 2");
+            expect(await search()).toBe("a.ts:1:needle\n\n[Incomplete: some files could not be searched: secret: Permission denied]");
+        });
+
+        it("still says so when there really are no matches", async () => {
+            fakeRg("exit 1");
+            expect(await search()).toBe("No matches found.");
+        });
+    });
+
     it("returns context lines when contextLines > 0", async () => {
         if (!rgAvailable) return;
         const src = ["line1", "MATCH_THIS", "line3"].join("\n") + "\n";
