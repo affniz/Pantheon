@@ -14,7 +14,7 @@ pantheon plugins install ./plugins/web-search
 
 ## Available Tools
 
-### `web-search.search`
+### `web-search_search`
 
 Search the web for up-to-date information.
 
