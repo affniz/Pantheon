@@ -136,7 +136,7 @@ Pantheon is extensible via plugins. Any MCP-compatible server (Claude Desktop, G
 
 **Plugin types:**
 
-- **Inline** — TypeScript/JS handler executed in-process (e.g. web-search)
+- **Inline** — JavaScript handler executed in-process (e.g. web-search)
 - **MCP stdio** — spawns a subprocess MCP server (e.g. GitHub, Jira)
 - **MCP SSE** — connects to a remote HTTP MCP server
 
@@ -146,7 +146,7 @@ Pantheon is extensible via plugins. Any MCP-compatible server (Claude Desktop, G
 plugin-directory/
 ├── pantheon-plugin.json   ← manifest (name, version, tools or mcp config)
 ├── src/
-│   └── handler.ts         ← inline tool handler (if not MCP)
+│   └── handler.mjs        ← inline tool handler (if not MCP) — JavaScript: installing copies the files, nothing is compiled
 └── README.md
 ```
 

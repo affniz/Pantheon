@@ -28,7 +28,7 @@
         "required": ["query"]
       },
       "safety": "safe",
-      "handler": "./src/search.js",
+      "handler": "./src/search.mjs",
       "exportName": "execute"
     }
   ],

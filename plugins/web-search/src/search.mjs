@@ -1,35 +1,13 @@
-import type { Sandbox } from "@pantheon/core";
+/* global process, fetch, URL, AbortSignal */
 
-interface SearchArgs {
-    query: string;
-    numResults?: number;
-    searchDepth?: "basic" | "advanced";
-}
+// Plain JavaScript on purpose: `pantheon plugins install` copies this directory as it
+// is and Node imports the handler directly, with no build step in between. The .mjs
+// extension marks it as an ES module without needing a package.json next to it.
 
-interface TavilySearchResult {
-    title: string;
-    url: string;
-    content: string;
-    score: number;
-    published_date?: string;
-}
-
-interface TavilyResponse {
-    results: TavilySearchResult[];
-    answer?: string;
-}
-
-interface BraveWebResult {
-    title: string;
-    url: string;
-    description: string;
-}
-
-interface BraveResponse {
-    web?: {
-        results: BraveWebResult[];
-    };
-}
+/**
+ * @typedef {{ title: string, url: string, content: string, published_date?: string }} TavilyResult
+ * @typedef {{ title: string, url: string, description?: string }} BraveResult
+ */
 
 /**
  * Web search tool handler for the @pantheon-plugins/web-search plugin.
@@ -39,12 +17,12 @@ interface BraveResponse {
  *   export TAVILY_API_KEY=tvly-xxxx   # preferred
  *   export BRAVE_SEARCH_API_KEY=BSA-xxx  # or use Brave
  *   pantheon plugins install ./plugins/web-search
+ *
+ * @param {{ query?: unknown, numResults?: unknown, searchDepth?: unknown }} args
+ * @returns {Promise<string>}
  */
-export async function execute(
-    args: Record<string, unknown>,
-    _sandbox: Sandbox
-): Promise<string> {
-    const { query, numResults = 5, searchDepth = "basic" } = args as SearchArgs;
+export async function execute(args) {
+    const { query, numResults = 5, searchDepth = "basic" } = args;
 
     if (!query || typeof query !== "string") {
         return "Error: 'query' must be a non-empty string";
@@ -67,7 +45,7 @@ export async function execute(
         if (tavilyKey) {
             return await tavilySearch(query, n, searchDepth, tavilyKey);
         } else {
-            return await braveSearch(query, n, braveKey!);
+            return await braveSearch(query, n, braveKey);
         }
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -75,12 +53,7 @@ export async function execute(
     }
 }
 
-async function tavilySearch(
-    query: string,
-    numResults: number,
-    searchDepth: "basic" | "advanced",
-    apiKey: string
-): Promise<string> {
+async function tavilySearch(query, numResults, searchDepth, apiKey) {
     const response = await fetch("https://api.tavily.com/search", {
         method: "POST",
         headers: {
@@ -102,15 +75,11 @@ async function tavilySearch(
         throw new Error(`Tavily API returned HTTP ${response.status}: ${body.slice(0, 200)}`);
     }
 
-    const data = await response.json() as TavilyResponse;
+    const data = await response.json();
     return formatTavilyResults(query, data);
 }
 
-async function braveSearch(
-    query: string,
-    numResults: number,
-    apiKey: string
-): Promise<string> {
+async function braveSearch(query, numResults, apiKey) {
     const url = new URL("https://api.search.brave.com/res/v1/web/search");
     url.searchParams.set("q", query);
     url.searchParams.set("count", String(numResults));
@@ -130,12 +99,13 @@ async function braveSearch(
         throw new Error(`Brave Search API returned HTTP ${response.status}: ${body.slice(0, 200)}`);
     }
 
-    const data = await response.json() as BraveResponse;
+    const data = await response.json();
     return formatBraveResults(query, data);
 }
 
-function formatTavilyResults(query: string, data: TavilyResponse): string {
-    const lines: string[] = [`Web search results for: "${query}"`, ""];
+/** @param {string} query @param {{ results?: TavilyResult[], answer?: string }} data */
+function formatTavilyResults(query, data) {
+    const lines = [`Web search results for: "${query}"`, ""];
 
     if (data.answer) {
         lines.push(`Summary: ${data.answer}`, "");
@@ -152,16 +122,16 @@ function formatTavilyResults(query: string, data: TavilyResponse): string {
         if (result.published_date) {
             lines.push(`   Published: ${result.published_date}`);
         }
-        const snippet = result.content.slice(0, 300).replace(/\n+/g, " ");
-        lines.push(`   ${snippet}${result.content.length > 300 ? "..." : ""}`);
+        lines.push(`   ${snippet(result.content)}`);
         lines.push("");
     });
 
     return lines.join("\n").trimEnd();
 }
 
-function formatBraveResults(query: string, data: BraveResponse): string {
-    const lines: string[] = [`Web search results for: "${query}"`, ""];
+/** @param {string} query @param {{ web?: { results: BraveResult[] } }} data */
+function formatBraveResults(query, data) {
+    const lines = [`Web search results for: "${query}"`, ""];
     const results = data.web?.results ?? [];
 
     if (results.length === 0) {
@@ -172,10 +142,14 @@ function formatBraveResults(query: string, data: BraveResponse): string {
     results.forEach((result, i) => {
         lines.push(`${i + 1}. **${result.title}**`);
         lines.push(`   URL: ${result.url}`);
-        const snippet = result.description.slice(0, 300).replace(/\n+/g, " ");
-        lines.push(`   ${snippet}${result.description.length > 300 ? "..." : ""}`);
+        lines.push(`   ${snippet(result.description)}`);
         lines.push("");
     });
 
     return lines.join("\n").trimEnd();
+}
+
+/** @param {string | undefined} text */
+function snippet(text = "") {
+    return text.slice(0, 300).replace(/\n+/g, " ") + (text.length > 300 ? "..." : "");
 }

@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { pathToFileURL } from "node:url";
 import type { LoadedPlugin, PluginManifest } from "./types.js";
 import { parseManifest } from "./manifest.js";
+import { pluginToolName } from "./tool-names.js";
 import { ToolRegistry } from "../tools/tool-registry.js";
 import type { Sandbox } from "../sandbox/sandbox.js";
 
@@ -47,7 +49,7 @@ export async function loadPlugin(pluginDir: string, sandbox: Sandbox): Promise<L
             try {
                 const handlerPath = path.resolve(pluginDir, toolConfig.handler);
                 // Dynamic import of the tool handler module
-                const handlerModule = await import(handlerPath) as Record<string, unknown>;
+                const handlerModule = await import(pathToFileURL(handlerPath).href) as Record<string, unknown>;
                 const exportName = toolConfig.exportName ?? "execute";
                 const executeFn = handlerModule[exportName];
 
@@ -57,7 +59,7 @@ export async function loadPlugin(pluginDir: string, sandbox: Sandbox): Promise<L
 
                 toolRegistry.register({
                     definition: {
-                        name: `${namespacePrefix(manifest.name)}${toolConfig.name}`,
+                        name: pluginToolName(manifest.name, toolConfig.name),
                         description: toolConfig.description,
                         parameters: toolConfig.parameters,
                         safety: toolConfig.safety,
@@ -252,15 +254,4 @@ export function uninstallPlugin(pluginName: string, pluginsDir: string): void {
     }
 
     throw new Error(`Plugin "${pluginName}" not found in ${pluginsDir}`);
-}
-
-/**
- * Convert a plugin name to a tool namespace prefix.
- * e.g. "@pantheon-plugins/github" → "github."
- *      "my-plugin" → "my-plugin."
- */
-function namespacePrefix(pluginName: string): string {
-    // Strip scope prefix: @scope/name → name
-    const basename = pluginName.includes("/") ? pluginName.split("/").pop()! : pluginName;
-    return `${basename}.`;
 }
