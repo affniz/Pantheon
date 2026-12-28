@@ -32,7 +32,8 @@ interface Props {
     experimentId?: string;
 }
 
-function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, budget = "medium", consensus = false, experimentId }: Props) {
+/** Exported for tests; use `chatCommand` */
+export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, budget = "medium", consensus = false, experimentId }: Props) {
     const client = useMemo(() => new PantheonApiClient(getServerUrl()), []);
 
     // Session state
@@ -136,6 +137,9 @@ function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, bud
         setAgentEvents([]);
         setCompletedEvents([]);
 
+        const removePrompt = (toolCallId: string) =>
+            setAgentEvents((prev) => prev.filter((e) => e.type !== "permission_prompt" || e.toolCallId !== toolCallId));
+
         try {
             let accumulatedText = "";
             let finalSessionId = sessionId;
@@ -176,23 +180,34 @@ function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, bud
 
                     case "tool_permission_required": {
                         const d = evt.data;
-                        // Render permission prompt in TUI, resolve on user input
-                        await new Promise<void>((outerResolve) => {
-                            setAgentEvents((prev) => [
-                                ...prev,
-                                {
-                                    type: "permission_prompt",
-                                    toolCallId: d.toolCallId,
-                                    toolName: d.toolName,
-                                    args: d.args,
-                                    safety: d.safety,
-                                    resolve: async (decision: PermissionDecision) => {
-                                        await client.respondToToolPermission(d.toolCallId, decision);
-                                        outerResolve();
-                                    },
+                        // Show the prompt and keep reading: the server is the one waiting for the
+                        // answer, and it says so here when it stops waiting.
+                        setAgentEvents((prev) => [
+                            ...prev,
+                            {
+                                type: "permission_prompt",
+                                toolCallId: d.toolCallId,
+                                toolName: d.toolName,
+                                args: d.args,
+                                safety: d.safety,
+                                resolve: (decision: PermissionDecision) => {
+                                    removePrompt(d.toolCallId);
+                                    client.respondToToolPermission(d.toolCallId, decision).catch((err: unknown) => {
+                                        const reason = err instanceof Error ? err.message : String(err);
+                                        accumulatedText += `\n⚠  Your answer for ${d.toolName} was not accepted: ${reason}\n`;
+                                        setStreamedText(accumulatedText);
+                                    });
                                 },
-                            ]);
-                        });
+                            },
+                        ]);
+                        break;
+                    }
+
+                    case "tool_permission_expired": {
+                        const d = evt.data;
+                        removePrompt(d.toolCallId);
+                        accumulatedText += `\n⚠  ${d.toolName} was denied: no answer within ${d.afterSeconds} seconds\n`;
+                        setStreamedText(accumulatedText);
                         break;
                     }
 
@@ -359,6 +374,7 @@ function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, bud
                 ...updated,
                 { role: "assistant", content: `Error: ${errorMsg}`, timestamp: new Date() },
             ]);
+            setAgentEvents([]); // a prompt left over from the failed turn has nobody waiting for it
         }
 
         setStreamedText("");
@@ -405,9 +421,12 @@ function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, bud
                     case "tool_result":
                         return <ToolResultDisplay key={`tr-${i}`} result={event.result} />;
                     case "permission_prompt":
+                        // Agents working in parallel can ask at the same time. One prompt at a
+                        // time, or a single key press would answer them all.
+                        if (event !== agentEvents.find((e) => e.type === "permission_prompt")) return null;
                         return (
                             <ToolPermission
-                                key={`pp-${i}`}
+                                key={event.toolCallId}
                                 toolName={event.toolName}
                                 args={event.args}
                                 safety={event.safety}

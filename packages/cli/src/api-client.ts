@@ -32,6 +32,7 @@ export type ChatSSEEvent =
     | { event: "text"; data: { content: string } }
     | { event: "tool_call"; data: { id: string; name: string; arguments: Record<string, unknown>; safety: "safe" | "destructive" } }
     | { event: "tool_permission_required"; data: { toolCallId: string; toolName: string; args: Record<string, unknown>; safety: "safe" | "destructive" } }
+    | { event: "tool_permission_expired"; data: { toolCallId: string; toolName: string; afterSeconds: number } }
     | { event: "tool_result"; data: { toolCallId: string; content: string; isError: boolean } }
     | { event: "done"; data: { sessionId: string; iterations: number; orchestrated?: boolean; planId?: string; consensus?: boolean } }
     | { event: "error"; data: { message: string; hint?: string } }
@@ -231,8 +232,9 @@ export class PantheonApiClient {
 
     /**
      * Opens a chat SSE stream and yields typed events.
-     * The caller is responsible for handling tool_permission_required events
-     * by calling respondToToolPermission() and then resuming iteration.
+     * The caller answers tool_permission_required events with respondToToolPermission().
+     * Keep iterating meanwhile: other events can arrive before the answer, among them
+     * tool_permission_expired, after which an answer is no longer accepted.
      */
     async *chat(opts: ChatRequestOptions): AsyncGenerator<ChatSSEEvent> {
         const res = await fetch(this.url("/api/chat"), {

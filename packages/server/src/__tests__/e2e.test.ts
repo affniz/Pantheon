@@ -6,7 +6,7 @@
  * shipped features turned out never to have worked. Here nothing between the HTTP
  * request and the model's wire protocol is faked.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -323,6 +323,32 @@ describe("end-to-end: single agent", () => {
         });
         expect(statuses).toEqual([400, 400, 400, 400, 400]);
         expect(fs.existsSync(path.join(project, "unwanted.txt"))).toBe(false);
+    });
+
+    it("tells the client when nobody answered in time, and denies", async () => {
+        script("simple 0.9", [
+            { toolCall: { id: "call_1", name: "write_file", args: { path: "late.txt", content: "x" } } },
+            { content: "Not written." },
+        ]);
+        // Let the 60 s pass in 100 ms
+        const real = globalThis.setTimeout;
+        const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...args: []) =>
+            real(fn, ms === 60_000 ? 100 : ms, ...args)) as typeof setTimeout);
+        try {
+            const res = await app.request("/api/chat", { method: "POST", headers: headers(true), body: JSON.stringify({ prompt: "write late.txt", workingDir: project }) });
+            const sse = await res.text();
+            const asked = /event: tool_permission_required\ndata: (.*)/.exec(sse)!;
+            const expired = /event: tool_permission_expired\ndata: (.*)/.exec(sse)!;
+            const { toolCallId } = JSON.parse(asked[1]!) as { toolCallId: string };
+            expect(JSON.parse(expired[1]!)).toEqual({ toolCallId, toolName: "write_file", afterSeconds: 60 });
+            expect(sse).toContain("event: done");
+            expect(fs.existsSync(path.join(project, "late.txt"))).toBe(false);
+
+            const late = await app.request("/api/chat/respond", { method: "POST", headers: headers(true), body: JSON.stringify({ toolCallId, decision: "allow_once" }) });
+            expect(late.status).toBe(404);
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it("the sandbox holds end-to-end: escapes are refused and reported back to the model", async () => {

@@ -55,6 +55,7 @@ const pendingPermissions = new Map<string, { resolve: (decision: PermissionDecis
  *   text     → { content: string }
  *   tool_call → { id, name, arguments, safety }
  *   tool_permission_required → { toolCallId, toolName, safety }
+ *   tool_permission_expired → { toolCallId, toolName, afterSeconds } (nobody answered: denied)
  *   tool_result → { toolCallId, content, isError }
  *   done     → { sessionId, iterations }
  *   error    → { message }
@@ -397,6 +398,8 @@ chatRouter.post("/", async (c) => {
                                         `[chat] permission for "${toolName}" timed out after ${PERMISSION_TIMEOUT_MS / 1000}s — auto-denying\n`
                                     );
                                     resolve("deny");
+                                    // So that the client can take its prompt down
+                                    sendEvent("tool_permission_expired", { toolCallId, toolName, afterSeconds: PERMISSION_TIMEOUT_MS / 1000 }).catch(() => {});
                                 }
                             }, PERMISSION_TIMEOUT_MS);
                             timer.unref();
@@ -606,7 +609,7 @@ chatRouter.post("/respond", async (c) => {
 
     const entry = pendingPermissions.get(toolCallId);
     if (!entry) {
-        return c.json({ error: "No pending permission request for that toolCallId" }, 404);
+        return c.json({ error: "No pending permission request for that toolCallId (it may have expired)" }, 404);
     }
 
     clearTimeout(entry.timer);
