@@ -62,7 +62,7 @@ export { EventBus, eventBus } from "./events/event-bus.js";
 export type { PantheonEvent, EventListener } from "./events/event-bus.js";
 export { SemanticMemory, MemoryStore, cosineSimilarity, chunkText } from "./memory/index.js";
 export type { Embedder, MemoryHit, MemoryStatus, SemanticMemoryOptions } from "./memory/index.js";
-export { SessionManager } from "./session/session-manager.js";
+export { SessionManager, UNSAVED_PREFIX } from "./session/session-manager.js";
 export { SessionSummarizer } from "./session/summarizer.js";
 export { Tracer } from "./tracing/tracer.js";
 export { TraceCollector } from "./tracing/collector.js";

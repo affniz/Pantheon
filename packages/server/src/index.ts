@@ -2,7 +2,7 @@
 try { (process as any).loadEnvFile(); } catch { /* no .env — ok */ }
 
 import { serve } from "@hono/node-server";
-import { initDb, closeDb, dialectOf, describeTarget, resolveDatabaseTarget, TraceCollector, Sandbox, loadConfig, mcpConnections } from "@pantheon/core";
+import { initDb, closeDb, dialectOf, describeTarget, resolveDatabaseTarget, TraceCollector, Sandbox, loadConfig, mcpConnections, SessionManager } from "@pantheon/core";
 import { app, injectWebSocket } from "./app.js";
 import { getAuthConfig } from "./auth/config.js";
 import { closeAllWebSockets } from "./routes/ws.js";
@@ -22,6 +22,7 @@ const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 // on the first request.
 try {
     const db = await initDb();
+    await new SessionManager().purgeUnsaved();
     process.stdout.write(`[db] ${dialectOf(db)} · ${describeTarget(resolveDatabaseTarget())}\n`);
 } catch (err) {
     process.stderr.write(

@@ -6,7 +6,7 @@
  * shipped features turned out never to have worked. Here nothing between the HTTP
  * request and the model's wire protocol is faked.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -383,6 +383,83 @@ describe("end-to-end: single agent", () => {
         // (a leading system message carries memory of earlier sessions)
         expect(plain.messages.filter((m) => m.role !== "system").map((m) => m.role)).toEqual(["user", "assistant", "user"]);
         expect(plain.messages.every((m) => typeof m.content === "string" && m.content.trim() !== "")).toBe(true);
+    });
+});
+
+describe("end-to-end: save: false", () => {
+    const SECRET = "xylophone-4711";
+    /** Every row of every table, as text */
+    const database = async () => {
+        await core.TraceCollector.flush();
+        const tables = sqlite().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>;
+        return JSON.stringify(tables.map(({ name }) => sqlite().prepare(`SELECT * FROM ${name}`).all()));
+    };
+    const sqlite = () => (core.getDb() as unknown as { $client: { prepare(sql: string): { all(): unknown[]; run(): void } } }).$client;
+    const sessionCount = async () => (await new core.SessionManager().list({ includeArchived: true, limit: 500 })).length;
+    const noTurnLeft = () => vi.waitFor(async () => expect(await database()).not.toContain("Unsaved chat"));
+
+    it("continues the conversation without storing any of it", async () => {
+        const before = await sessionCount();
+        script("simple 0.9", [
+            { toolCall: { id: "call_1", name: "write_file", args: { path: "a.txt", content: SECRET } } },
+            { content: `Wrote ${SECRET}.` },
+        ]);
+        const first = await chat({ prompt: `write ${SECRET} to a.txt`, workingDir: project, save: false });
+        expect(fs.readFileSync(path.join(project, "a.txt"), "utf-8")).toBe(SECRET);
+        const id = sessionOf(first);
+
+        // Enough turns that a saved session would have been summarised
+        script("simple 0.9", [{ content: "In a.txt." }, { content: "Yes." }]);
+        requests.length = 0;
+        await chat({ prompt: "where did you write it in src/?", workingDir: project, save: false, sessionId: id });
+        const sent = requests.find((r) => r.tools)!.messages.filter((m) => m.role !== "system").map((m) => m.role);
+        expect(sent).toEqual(["user", "assistant", "tool", "assistant", "user"]);
+        await chat({ prompt: "are you sure about src/?", workingDir: project, sessionId: id });
+        expect(requests.some((r) => systemOf(r).startsWith("Summarize this conversation"))).toBe(false);
+
+        await noTurnLeft();
+        expect(await database()).not.toContain(SECRET);
+        expect(await sessionCount()).toBe(before);
+        // Its cost is still counted
+        expect(await new core.CostTracker().getRecent(1)).toMatchObject([{ promptPreview: "" }]);
+        expect((await app.request(`/api/sessions/${id}`, { headers: headers() })).status).toBe(404);
+    });
+
+    it("leaves nothing of an orchestrated turn or a consensus run", async () => {
+        respond = (req) => (systemOf(req).startsWith("You are a Planner agent")
+            ? { content: JSON.stringify([{ id: "t1", title: SECRET, description: SECRET, dependencies: [], taskRole: "code" }]) }
+            : { content: `Did ${SECRET}.` });
+        const events = await chat({ prompt: `do ${SECRET}`, workingDir: project, orchestrate: true, save: false });
+        expect(events.find((e) => e.event === "done")!.data).toMatchObject({ orchestrated: true });
+        expect(textOf(events)).toContain(SECRET);
+
+        respond = () => ({ content: `It is ${SECRET}.` });
+        const consensus = await chat({ prompt: `what is ${SECRET}?`, workingDir: project, consensus: true, save: false });
+        expect(consensus.find((e) => e.event === "done")!.data).toMatchObject({ consensus: true });
+
+        await noTurnLeft();
+        await new Promise((r) => setTimeout(r, 100)); // the quality score comes in afterwards
+        expect(await database()).not.toContain(SECRET);
+    });
+
+    it("says so when the conversation is unknown, and does not mix with saved sessions", async () => {
+        const gone = await chat({ prompt: "hi again", sessionId: "unsaved-0000", save: false });
+        expect(gone).toEqual([{ event: "error", data: { message: expect.stringContaining("server was restarted"), sessionNotFound: true } }]);
+
+        const saved = await new core.SessionManager().create();
+        const res = await app.request("/api/chat", { method: "POST", headers: headers(true), body: JSON.stringify({ prompt: "hi", sessionId: saved, save: false }) });
+        expect(res.status).toBe(400);
+    });
+
+    it("cleans up at start after a server that was killed, sparing turns that may be running", async () => {
+        const sm = new core.SessionManager();
+        await sm.openUnsaved("unsaved-old");
+        await sm.openUnsaved("unsaved-new");
+        sqlite().prepare("UPDATE sessions SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = 'unsaved-old'").run();
+        const saved = await sm.create();
+        await sm.purgeUnsaved();
+        expect(await Promise.all(["unsaved-old", "unsaved-new", saved].map((id) => sm.exists(id)))).toEqual([false, true, true]);
+        await sm.delete("unsaved-new");
     });
 });
 

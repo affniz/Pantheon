@@ -371,7 +371,7 @@ pantheon doctor                   # check prerequisites, API keys, gateway healt
 pantheon chat                     # agentic chat — tools enabled, session saved
 pantheon chat --resume            # resume the last session
 pantheon chat --resume <id>       # resume a specific session
-pantheon chat --no-save           # chat without saving
+pantheon chat --no-save           # chat without saving: no transcript, summary, memory or trace (tokens and cost are still counted)
 pantheon chat --no-tools          # pure chat mode (no tool access)
 pantheon chat --model <id>        # pin a specific model (bypass routing)
 pantheon chat --budget low        # Groq-only — no orchestration

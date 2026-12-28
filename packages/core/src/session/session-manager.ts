@@ -1,9 +1,36 @@
 import crypto from "node:crypto";
-import { eq, and, desc, count } from "drizzle-orm";
+import { eq, and, desc, count, like, lt, notLike } from "drizzle-orm";
 import type { ChatMessage, Session } from "@pantheon/shared";
 import { DbStore } from "../db/store.js";
 
+/** How the id of an unsaved chat (`pantheon chat --no-save`) starts. */
+export const UNSAVED_PREFIX = "unsaved-";
+
 export class SessionManager extends DbStore {
+    /**
+     * Agent runs, plans and consensus runs can only be stored under an existing session,
+     * and a turn reads some of them back. A turn of an unsaved chat therefore gets a row
+     * while it runs; `delete` it afterwards, and everything stored under it goes too.
+     * Nothing about the conversation is in the row itself.
+     */
+    async openUnsaved(id: string, userId?: string): Promise<void> {
+        const { sessions } = this.t;
+        const now = new Date().toISOString();
+        await this.db
+            .insert(sessions)
+            // Archived sessions are never resumed or recalled
+            .values({ id, title: "Unsaved chat", createdAt: now, updatedAt: now, isArchived: true, ...(userId ? { userId } : {}) })
+            .onConflictDoNothing();
+    }
+
+    /** Remove what turns of unsaved chats left behind because the server was killed. */
+    async purgeUnsaved(): Promise<void> {
+        const { sessions } = this.t;
+        // Another server on the same database may be in the middle of one: leave recent ones
+        const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
+        await this.db.delete(sessions).where(and(like(sessions.id, `${UNSAVED_PREFIX}%`), lt(sessions.createdAt, dayAgo)));
+    }
+
     /** @param userId Owner of the session, when created by an authenticated user. */
     async create(title?: string, userId?: string): Promise<string> {
         const { sessions } = this.t;
@@ -80,6 +107,7 @@ export class SessionManager extends DbStore {
             .from(sessions)
             .leftJoin(messages, eq(sessions.id, messages.sessionId))
             .where(and(
+                notLike(sessions.id, `${UNSAVED_PREFIX}%`),
                 includeArchived ? undefined : eq(sessions.isArchived, false),
                 options?.userId ? eq(sessions.userId, options.userId) : undefined,
             ))
