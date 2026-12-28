@@ -102,13 +102,17 @@ export class MemoryStore extends DbStore {
         }
     }
 
-    /** Store chunks; chunks that already exist (same message and index) are left untouched. */
+    /**
+     * Store chunks; chunks that already exist (same message, index and embedding model) are
+     * left untouched. The model is part of the id so that a message can be indexed again
+     * after changing the embedding model. (Ids written before that end at the index.)
+     */
     async insert(chunks: MemoryChunkInput[]): Promise<number> {
         if (chunks.length === 0) return 0;
         const { memoryChunks } = this.t;
         const now = Date.now();
         const rows = chunks.map((c) => ({
-            id: `${c.messageId}:${c.chunkIndex}`,
+            id: `${c.messageId}:${c.chunkIndex}:${c.embeddingModel}`,
             sessionId: c.sessionId,
             messageId: c.messageId,
             chunkIndex: c.chunkIndex,

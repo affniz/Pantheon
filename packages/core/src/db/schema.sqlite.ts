@@ -177,7 +177,7 @@ export const abRuns = sqliteTable("ab_runs", {
 // ─── Semantic memory (v0.9) ───────────────────────────────────────────────────
 
 export const memoryChunks = sqliteTable("memory_chunks", {
-    id: text("id").primaryKey(),                             // `${messageId}:${chunkIndex}`
+    id: text("id").primaryKey(),                             // `${messageId}:${chunkIndex}:${embeddingModel}`
     sessionId: text("session_id").notNull().references(() => sessions.id, { onDelete: "cascade" }),
     messageId: integer("message_id").notNull(),              // messages.id the chunk was cut from
     chunkIndex: integer("chunk_index").notNull(),
