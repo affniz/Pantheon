@@ -293,6 +293,52 @@ describe("end-to-end: single agent", () => {
         expect(followUp[5]!.content).toBe("what did you put in it?");
     });
 
+    it("remembers \"always allow\" for the session, and only there", async () => {
+        const plugin = path.join(project, "echo-plugin");
+        fs.mkdirSync(plugin);
+        fs.writeFileSync(path.join(plugin, "handler.mjs"), "export const execute = async () => 'echo';\n");
+        fs.writeFileSync(path.join(plugin, "pantheon-plugin.json"), JSON.stringify({
+            name: "@acme/echo", version: "1.0.0", description: "Echo",
+            tools: [{ name: "say", description: "Echo", parameters: { type: "object", properties: {}, required: [] }, safety: "safe", handler: "./handler.mjs" }],
+        }));
+        const pluginsDir = path.join(project, "installed");
+        await core.installPlugin(plugin, pluginsDir);
+        const configFile = path.join(tmpHome, ".pantheon", "config.yml");
+        fs.mkdirSync(path.dirname(configFile), { recursive: true });
+        fs.writeFileSync(configFile, `plugins:\n  directory: ${pluginsDir}\n`);
+        try {
+            const asked: string[] = [];
+            const turn = async (sessionId?: string) => {
+                script("simple 0.9", [
+                    { toolCall: { id: "call_1", name: "echo_say", args: {} } },
+                    { content: "Done." },
+                ]);
+                return chat({ prompt: "use the echo tool", workingDir: project, ...(sessionId ? { sessionId } : {}) }, (tool) => { asked.push(tool); return "always_allow"; });
+            };
+            const id = sessionOf(await turn());
+            expect(asked).toEqual(["echo_say"]);
+            const second = await turn(id);
+            expect(second.find((e) => e.event === "tool_result")!.data).toMatchObject({ isError: false, content: "echo" });
+            expect(asked).toEqual(["echo_say"]);
+
+            await turn(); // a new session asks again
+            expect(asked).toEqual(["echo_say", "echo_say"]);
+        } finally {
+            fs.rmSync(configFile);
+        }
+    });
+
+    it("searches the project without asking, but asks before searching a credentials file", async () => {
+        fs.writeFileSync(path.join(project, ".env"), "TOKEN=secret\n");
+        script("simple 0.9", [
+            { toolCall: { id: "call_1", name: "grep", args: { pattern: "x" } } },
+            { toolCall: { id: "call_2", name: "grep", args: { pattern: "x", path: ".env" } } },
+            { content: "Done." },
+        ]);
+        const events = await chat({ prompt: "search the project for x", workingDir: project }, () => "deny");
+        expect(events.filter((e) => e.event === "tool_permission_required").map((e) => e.data["args"])).toEqual([{ pattern: "x", path: ".env" }]);
+    });
+
     it("a denied tool call is reported to the model and nothing is written", async () => {
         script("simple", [
             { toolCall: { id: "call_x", name: "write_file", args: { path: "unwanted.txt", content: "x" } } },

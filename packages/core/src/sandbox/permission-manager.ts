@@ -4,7 +4,7 @@
  * - Destructive tools: always prompt [y/n] before every execution
  * - Safe tools: first-use prompt with [a] allow once / [A] always allow / [n] deny
  *
- * Session-level permissions reset when the process exits.
+ * "Always allow" lasts for the chat session, until the process exits.
  */
 
 export type PermissionDecision = "allow_once" | "always_allow" | "deny";
@@ -32,10 +32,14 @@ export class PermissionManager {
      * @param promptUser  Callback that prompts the user for a permission decision.
      * @param autoApprove Tool names to pre-approve for the entire session (no prompts).
      *                    Only use for safe tools — destructive tools always prompt regardless.
+     * @param sessionGrants Where "always allow" answers are kept when they should outlive this
+     *                    instance: the server makes one per message, and passes the same set
+     *                    for every message of a session. Shared with forks.
      */
     constructor(
         private promptUser: PermissionCallback,
-        autoApprove: string[] = []
+        autoApprove: string[] = [],
+        private sessionGrants?: Set<string>
     ) {
         for (const name of autoApprove) {
             this.alwaysAllowed.add(name);
@@ -63,7 +67,7 @@ export class PermissionManager {
         }
 
         // Safe tools — check if already always-allowed
-        if (this.alwaysAllowed.has(toolName)) {
+        if (this.isAlwaysAllowed(toolName)) {
             return true;
         }
 
@@ -71,7 +75,7 @@ export class PermissionManager {
 
         switch (decision) {
             case "always_allow":
-                this.alwaysAllowed.add(toolName);
+                (this.sessionGrants ?? this.alwaysAllowed).add(toolName);
                 return true;
             case "allow_once":
                 return true;
@@ -83,11 +87,12 @@ export class PermissionManager {
     /** Reset all session permissions */
     reset(): void {
         this.alwaysAllowed.clear();
+        this.sessionGrants?.clear();
     }
 
     /** Check if a tool has been always-allowed (useful for testing/UI) */
     isAlwaysAllowed(toolName: string): boolean {
-        return this.alwaysAllowed.has(toolName);
+        return this.alwaysAllowed.has(toolName) || (this.sessionGrants?.has(toolName) ?? false);
     }
 
     /**
@@ -99,10 +104,11 @@ export class PermissionManager {
      *
      * The child inherits all current `alwaysAllowed` entries (so previously
      * approved tools don't re-prompt), but new grants in the child do NOT
-     * propagate back to the parent.
+     * propagate back to the parent — unless there are session grants: an "always
+     * allow" given to any agent then holds for the whole session.
      */
     fork(): PermissionManager {
-        const child = new PermissionManager(this.promptUser);
+        const child = new PermissionManager(this.promptUser, [], this.sessionGrants);
         for (const name of this.alwaysAllowed) {
             child.alwaysAllowed.add(name);
         }
