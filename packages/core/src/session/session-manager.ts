@@ -59,7 +59,10 @@ export class SessionManager extends DbStore {
         };
     }
 
-    /** @param options.userId Only sessions owned by this user. */
+    /**
+     * Sessions, most recently used first.
+     * @param options.userId Only sessions owned by this user.
+     */
     async list(options?: { limit?: number; offset?: number; includeArchived?: boolean; userId?: string | undefined }): Promise<Session[]> {
         const { sessions, messages } = this.t;
         const limit = options?.limit ?? 50;
@@ -85,7 +88,7 @@ export class SessionManager extends DbStore {
             ))
             .groupBy(sessions.id)
             // id is a tiebreaker so paging is deterministic when timestamps collide
-            .orderBy(desc(sessions.createdAt), desc(sessions.id))
+            .orderBy(desc(sessions.updatedAt), desc(sessions.id))
             .limit(limit)
             .offset(offset);
 

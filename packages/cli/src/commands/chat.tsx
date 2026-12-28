@@ -4,9 +4,10 @@ import chalk from "chalk";
 import os from "node:os";
 import { ensureServerRunning, getServerUrl, getServerLogPath } from "../server-manager.js";
 import { PantheonApiClient } from "../api-client.js";
+import { findSession } from "../find-session.js";
 import type { PermissionDecision } from "@pantheon/core";
 import { PANTHEON_VERSION } from "@pantheon/shared";
-import type { ChatMessage, RoutingDecision, ToolCall, ToolResult } from "@pantheon/shared";
+import type { ChatMessage, RoutingDecision, Session, ToolCall, ToolResult } from "@pantheon/shared";
 import { Message, StreamingMessage } from "../ui/message.js";
 import { InputBox } from "../ui/input-box.js";
 import { KeyHints } from "../ui/key-hints.js";
@@ -23,7 +24,8 @@ type AgentEvent =
 interface Props {
     modelId?: string;
     noTools?: boolean | undefined;
-    resume?: string | boolean | undefined;
+    /** Id of the session to continue */
+    resume?: string | undefined;
     noSave?: boolean | undefined;
     budget?: "low" | "medium" | "high";
     /** v0.8: Enable multi-model consensus fan-out */
@@ -71,29 +73,10 @@ function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, bud
                 // Resolve session
                 if (!noSave) {
                     if (resume) {
-                        const targetId = typeof resume === "string" ? resume : undefined;
-                        if (targetId) {
-                            try {
-                                const session = await client.getSession(targetId);
-                                setSessionId(session.id);
-                                const msgs = await client.getSessionMessages(session.id);
-                                // Tool calls and results are part of the stored transcript; show the conversation only
-                                setMessages(msgs.filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim() !== ""));
-                            } catch {
-                                // Session not found — start fresh
-                                setSessionId(null);
-                            }
-                        } else {
-                            // --resume with no id — get latest from list
-                            const sessions = await client.listSessions({ limit: 1 });
-                            if (sessions[0]) {
-                                const session = sessions[0];
-                                setSessionId(session.id);
-                                const msgs = await client.getSessionMessages(session.id);
-                                // Tool calls and results are part of the stored transcript; show the conversation only
-                                setMessages(msgs.filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim() !== ""));
-                            }
-                        }
+                        setSessionId(resume);
+                        const msgs = await client.getSessionMessages(resume);
+                        // Tool calls and results are part of the stored transcript; show the conversation only
+                        setMessages(msgs.filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim() !== ""));
                     }
                     // Session ID will be assigned by the server on first chat call
                 }
@@ -474,8 +457,23 @@ export async function chatCommand(
     console.log(chalk.hex("#6B7280")(`                              v${PANTHEON_VERSION}`));
     console.log("");
 
+    let session: Session | undefined;
     if (resume) {
-        console.log(chalk.hex("#56B6C2")(`  Resuming session...\n`));
+        try {
+            session = await findSession(new PantheonApiClient(getServerUrl()), resume);
+        } catch (err) {
+            console.error(chalk.red(`  ✗ Cannot resume: ${err instanceof Error ? err.message : String(err)}\n`));
+            process.exit(1);
+        }
+        if (session) {
+            console.log(chalk.hex("#56B6C2")(`  Resuming "${session.title}"\n`));
+        } else if (typeof resume === "string") {
+            // Starting an empty session instead would look like the conversation was lost
+            console.error(chalk.red(`  ✗ No session "${resume}". See \`pantheon sessions list --all\`.\n`));
+            process.exit(1);
+        } else {
+            console.log(chalk.hex("#6B7280")("  No earlier session — starting a new one\n"));
+        }
     }
 
     if (noTools) {
@@ -500,7 +498,7 @@ export async function chatCommand(
         <ChatApp
             {...(modelId ? { modelId } : {})}
             noTools={noTools ?? false}
-            resume={resume}
+            resume={session?.id}
             noSave={noSave}
             budget={budget ?? "medium"}
             {...(consensus ? { consensus: true } : {})}

@@ -178,7 +178,7 @@ Bundled example plugins: **GitHub** (`@modelcontextprotocol/server-github`), **W
 
 Every `pantheon chat` creates a UUID-keyed session in the database (SQLite by default, PostgreSQL optionally — see [Storage Backends](#storage-backends)). Sessions are:
 
-- **Resumable** — `pantheon chat --resume` picks up the last session; `--resume <id>` resumes a specific one. The stored transcript includes the agent's tool calls and their results (large outputs truncated), so a follow-up turn knows what the agent read and did, not just what it said.
+- **Resumable** — `pantheon chat --resume` picks up the session you used last; `--resume <id>` resumes a specific one (the short id from `pantheon sessions list` is enough). The stored transcript includes the agent's tool calls and their results (large outputs truncated), so a follow-up turn knows what the agent read and did, not just what it said.
 - **Summarized** — after 4+ exchanges, a 2–3 sentence LLM summary is generated and stored.
 - **Remembered** — episodic memory injects two layers of context into every new session: raw messages from the most recent past session (last 10), and LLM summaries from up to 4 older sessions. Optional [semantic memory](#semantic-memory) adds retrieval of the most relevant passages from *any* past session.
 
