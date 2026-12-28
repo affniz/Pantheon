@@ -1,10 +1,15 @@
-import { eq, ne, and, or, desc, inArray, isNull } from "drizzle-orm";
+import { eq, ne, and, or, desc, inArray, isNull, lt } from "drizzle-orm";
 import type { ChatMessage } from "@pantheon/shared";
 import type { Gateway } from "../gateway/gateway.js";
 import type { PantheonDatabase } from "../db/client.js";
 import { DbStore } from "../db/store.js";
 
 const SUMMARY_PROMPT = `Summarize this conversation in 2-3 sentences. Focus on what was discussed and what was accomplished. Be concise and specific.`;
+
+const UPDATE_PROMPT = `Below is the summary of a conversation so far, followed by what was said since. Write a new summary of the whole conversation in 2-3 sentences. Focus on what was discussed and what was accomplished; keep what still matters from the earlier summary. Be concise and specific.`;
+
+/** A summary is renewed once this many messages (about two exchanges) have been added. */
+const MESSAGES_PER_UPDATE = 4;
 
 export class SessionSummarizer extends DbStore {
     private gateway: Gateway;
@@ -16,48 +21,68 @@ export class SessionSummarizer extends DbStore {
         this.modelId = modelId;
     }
 
-    async summarize(msgs: ChatMessage[]): Promise<string> {
-        // Filter to only user + assistant messages for summarization
-        const conversationText = msgs
-            .filter(m => m.role === 'user' || m.role === 'assistant')
+    /** @param previous Summary of what came before `msgs`, to be carried over into the new one. */
+    async summarize(msgs: ChatMessage[], previous?: string): Promise<string> {
+        const conversationText = spoken(msgs)
             .map(m => `${m.role}: ${m.content}`)
             .join('\n');
 
-        const summaryMessages: ChatMessage[] = [
-            { role: 'system', content: SUMMARY_PROMPT },
-            { role: 'user', content: conversationText },
-        ];
+        const summaryMessages: ChatMessage[] = previous === undefined
+            ? [
+                { role: 'system', content: SUMMARY_PROMPT },
+                { role: 'user', content: conversationText },
+            ]
+            : [
+                { role: 'system', content: UPDATE_PROMPT },
+                { role: 'user', content: `Summary so far:\n${previous}\n\nSaid since:\n${conversationText}` },
+            ];
 
         const { message } = await this.gateway.complete(summaryMessages, this.modelId);
         return message.content;
     }
 
+    /**
+     * Bring the session's summary up to date with `msgs`, its messages so far. Meant to be
+     * called after every turn: the model is only asked when there is no summary yet, or
+     * enough was said since. An update is given the old summary and the new messages, so
+     * its cost does not grow with the conversation.
+     *
+     * `created_at` holds the time of the last message the summary covers.
+     */
     async saveForSession(sessionId: string, msgs: ChatMessage[]): Promise<void> {
         const { sessionSummaries } = this.t;
-        // Don't regenerate an existing summary
-        if ((await this.getSummary(sessionId)) !== undefined) return;
+        const existing = await this.getRow(sessionId);
+        const added = existing
+            ? spoken(msgs).filter(m => m.timestamp && m.timestamp.toISOString() > existing.createdAt)
+            : msgs;
+        if (existing && added.length < MESSAGES_PER_UPDATE) return;
 
-        const summary = await this.summarize(msgs);
-        // Two background summarisations for the same session can overlap (one per
-        // turn); session_id is UNIQUE, so the loser is simply dropped.
+        const createdAt = (added.at(-1)?.timestamp ?? new Date()).toISOString();
+        const summary = await this.summarize(added, existing?.summary);
+        // Summarisations run in the background, so one started a turn earlier can finish
+        // later. Whichever covers more of the conversation is kept.
         await this.db
             .insert(sessionSummaries)
-            .values({
-                sessionId,
-                summary,
-                createdAt: new Date().toISOString(),
-            })
-            .onConflictDoNothing();
+            .values({ sessionId, summary, createdAt })
+            .onConflictDoUpdate({
+                target: sessionSummaries.sessionId,
+                set: { summary, createdAt },
+                setWhere: lt(sessionSummaries.createdAt, createdAt),
+            });
     }
 
     async getSummary(sessionId: string): Promise<string | undefined> {
+        return (await this.getRow(sessionId))?.summary;
+    }
+
+    private async getRow(sessionId: string): Promise<{ summary: string; createdAt: string } | undefined> {
         const { sessionSummaries } = this.t;
         const [row] = await this.db
-            .select()
+            .select({ summary: sessionSummaries.summary, createdAt: sessionSummaries.createdAt })
             .from(sessionSummaries)
             .where(eq(sessionSummaries.sessionId, sessionId))
             .limit(1);
-        return row?.summary;
+        return row;
     }
 
     /**
@@ -160,4 +185,9 @@ export class SessionSummarizer extends DbStore {
 
         return parts.join("\n\n");
     }
+}
+
+/** What was said, without system prompts, tool output and turns that only called tools. */
+function spoken(msgs: ChatMessage[]): ChatMessage[] {
+    return msgs.filter(m => (m.role === 'user' || m.role === 'assistant') && m.content.trim() !== '');
 }

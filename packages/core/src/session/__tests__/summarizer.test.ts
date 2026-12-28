@@ -74,6 +74,55 @@ describe.each(BACKENDS)("SessionSummarizer [$name]", (backend) => {
         expect(complete).toHaveBeenCalledTimes(1);
     });
 
+    describe("keeping the summary up to date", () => {
+        /** `n` messages, one minute apart, starting `from` minutes into the conversation */
+        const said = (from: number, n: number): ChatMessage[] =>
+            Array.from({ length: n }, (_, i) => ({
+                role: i % 2 ? "assistant" as const : "user" as const,
+                content: `message ${from + i}`,
+                timestamp: new Date(Date.UTC(2026, 4, 1, 12, from + i)),
+            }));
+        const tool = (minute: number): ChatMessage => ({ role: "tool", content: "output", timestamp: new Date(Date.UTC(2026, 4, 1, 12, minute)) });
+
+        it("renews it from the old summary and the new messages once enough was said", async () => {
+            const { gateway, complete } = makeGateway("first");
+            const summarizer = new SessionSummarizer(gateway, "m", getDb());
+            const id = await createSession("s");
+            await summarizer.saveForSession(id, said(0, 4));
+
+            // One more exchange, however much tool output it had, is not enough
+            await summarizer.saveForSession(id, [...said(0, 6), ...Array.from({ length: 5 }, (_, i) => tool(6 + i))]);
+            expect(complete).toHaveBeenCalledTimes(1);
+
+            complete.mockResolvedValueOnce({ message: { role: "assistant", content: "second" }, usage: { inputTokens: 1, outputTokens: 1 } });
+            await summarizer.saveForSession(id, said(0, 8));
+            expect(await summarizer.getSummary(id)).toBe("second");
+            const [sent] = complete.mock.calls[1] as unknown as [ChatMessage[]];
+            expect(sent[1]!.content).toBe("Summary so far:\nfirst\n\nSaid since:\nuser: message 4\nassistant: message 5\nuser: message 6\nassistant: message 7");
+
+            // The next update starts counting from there
+            await summarizer.saveForSession(id, said(0, 10));
+            expect(complete).toHaveBeenCalledTimes(2);
+        });
+
+        it("a slow, older summarisation does not replace a newer one", async () => {
+            const { gateway, complete } = makeGateway("newer");
+            const summarizer = new SessionSummarizer(gateway, "m", getDb());
+            const id = await createSession("s");
+
+            let finish!: () => void;
+            complete.mockImplementationOnce(() => new Promise((resolve) => {
+                finish = () => resolve({ message: { role: "assistant", content: "older" }, usage: { inputTokens: 1, outputTokens: 1 } });
+            }));
+            const slow = summarizer.saveForSession(id, said(0, 4));
+            await vi.waitFor(() => expect(finish).toBeDefined());
+            await summarizer.saveForSession(id, said(0, 8));
+            finish();
+            await slow;
+            expect(await summarizer.getSummary(id)).toBe("newer");
+        });
+    });
+
     it("two overlapping saveForSession calls do not fail on the unique constraint", async () => {
         const { gateway } = makeGateway("racy");
         const summarizer = new SessionSummarizer(gateway, "m", getDb());
