@@ -1,4 +1,5 @@
-export { loadConfig, saveConfig, saveDefaultModel, getCapabilities } from "./config/loader.js";
+export { loadConfig, saveConfig, saveDefaultModel, getCapabilities, ignoredProjectSettings } from "./config/loader.js";
+export { loadPantheonEnv, envFilePath } from "./config/env.js";
 export type { PantheonCapabilities } from "./config/loader.js";
 export { ModelRegistry } from "./registry/model-registry.js";
 export { Gateway } from "./gateway/gateway.js";

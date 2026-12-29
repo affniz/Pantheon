@@ -16,6 +16,7 @@ import {
     Tracer,
     PluginRegistry,
     loadConfig,
+    ignoredProjectSettings,
     getCapabilities,
     DEFAULT_PLUGINS_DIR,
     buildRepoMap,
@@ -172,7 +173,7 @@ chatRouter.post("/", async (c) => {
         };
 
         try {
-            const registry = new ModelRegistry();
+            const registry = new ModelRegistry(projectDir);
             const sessions = new SessionManager();
             const sm = unsaved ? unsavedChats : sessions; // where the conversation is kept
 
@@ -198,6 +199,16 @@ chatRouter.post("/", async (c) => {
 
             liveSessionId = effectiveSessionId;
             if (unsaved) await sessions.openUnsaved(effectiveSessionId, liveUserId);
+
+            // Say it once per conversation rather than leave the user wondering
+            const ignored = sessionId ? [] : ignoredProjectSettings(projectDir);
+            if (ignored.length > 0) {
+                await sendEvent("warning", {
+                    message:
+                        `This project's .pantheon/config.yml sets ${ignored.join(", ")}, which only your own ~/.pantheon/config.yml can. ` +
+                        "Ignored here.",
+                });
+            }
 
             // Load existing messages for context
             let messages: ChatMessage[] = await sm.getMessages(effectiveSessionId);
@@ -277,7 +288,7 @@ chatRouter.post("/", async (c) => {
                 await streamPlainReply();
             } else {
                 // ── v0.8: Consensus path ──────────────────────────────────────
-                const cfg = loadConfig();
+                const cfg = loadConfig(projectDir);
 
                 if (consensus) {
                     // Default: one model per distinct routing tier, synthesised by the strongest

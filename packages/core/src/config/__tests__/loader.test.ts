@@ -52,12 +52,11 @@ describe("saveDefaultModel", () => {
         expect(fs.readFileSync(globalFile, "utf-8")).toBe('routing:\n  enabled: false\ndefaultModel: "m"\n');
     });
 
-    it("updates the project's file when that is the one in use", () => {
-        fs.writeFileSync(globalFile, "defaultModel: global\n");
+    it("leaves the file of the project it is run in alone", () => {
         fs.writeFileSync(localFile, "defaultModel: local\n");
         saveDefaultModel("chosen");
         expect(loadConfig().defaultModel).toBe("chosen");
-        expect(fs.readFileSync(globalFile, "utf-8")).toBe("defaultModel: global\n");
+        expect(fs.readFileSync(localFile, "utf-8")).toBe("defaultModel: local\n");
     });
 
     it("falls back to rewriting a layout it cannot edit in place", () => {
@@ -69,7 +68,7 @@ describe("saveDefaultModel", () => {
 
 describe("saveConfig", () => {
     it("leaves inherited gateway settings out, so the environment stays in charge", () => {
-        saveConfig(loadConfig(), true);
+        saveConfig(loadConfig());
         expect(fs.readFileSync(globalFile, "utf-8")).not.toContain("sk-from-env");
         expect(mode(globalFile)).toBe(0o600);
         process.env["LITELLM_MASTER_KEY"] = "sk-rotated";
@@ -78,7 +77,7 @@ describe("saveConfig", () => {
 
     it("keeps gateway settings that were configured explicitly", () => {
         fs.writeFileSync(globalFile, "gateway: { baseUrl: 'http://gw:9', masterKey: sk-mine }\n");
-        saveConfig(loadConfig(), true);
+        saveConfig(loadConfig());
         expect(loadConfig().gateway).toMatchObject({ baseUrl: "http://gw:9", masterKey: "sk-mine" });
     });
 });

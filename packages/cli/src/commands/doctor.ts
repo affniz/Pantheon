@@ -3,6 +3,7 @@ import chalk from "chalk";
 import {
     getCapabilities,
     loadConfig,
+    envFilePath,
     openDatabase,
     closeDatabase,
     getDatabaseStatus,
@@ -146,8 +147,8 @@ async function checkApiKey(
             passed: false,
             warning: !required,
             hint: required
-                ? envVar + " not set. Add it to .env and restart."
-                : envVar + " not set — orchestration and coding agents disabled. Add to .env to enable.",
+                ? `${envVar} not set. Add it to ${envFilePath()} and restart.`
+                : `${envVar} not set — orchestration and coding agents disabled. Add it to ${envFilePath()} to enable.`,
         };
     }
 
@@ -199,7 +200,7 @@ export async function doctorCommand(): Promise<void> {
     results.push(await checkDatabase());
     results.push(await checkGateway());
     // Ping the models the configuration actually routes to, not fixed names
-    const tiers = loadConfig().routing.tiers;
+    const tiers = loadConfig(process.cwd()).routing.tiers;
     results.push(await checkApiKey("GROQ_API_KEY", "GROQ_API_KEY (routing)", tiers.general, true));
     results.push(await checkApiKey("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY (coding agents)", tiers.simple, false));
 

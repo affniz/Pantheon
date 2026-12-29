@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 
-// Load .env from the project root (or wherever the CLI is invoked from) before
-// anything else so API keys like GROQ_API_KEY are in process.env.
-try { (process as any).loadEnvFile(); } catch { /* no .env file — that's fine */ }
-
+import "./env.js";
 import { Command } from "commander";
 import chalk from "chalk";
 import { PANTHEON_VERSION } from "@pantheon/shared";
