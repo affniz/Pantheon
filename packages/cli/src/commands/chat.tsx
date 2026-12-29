@@ -146,7 +146,8 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
             let iterations = 1;
 
             const stream = client.chat({
-                ...(((!noSave && sessionId) ? { sessionId } : {})),
+                ...(sessionId ? { sessionId } : {}),
+                ...(noSave ? { save: false } : {}),
                 prompt: value.trim(),
                 ...(effectiveModelId ? { model: effectiveModelId } : {}),
                 ...((noTools) ? { noTools: true } : {}),
@@ -229,6 +230,8 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                         break;
 
                     case "error":
+                        // An unsaved conversation does not survive a restart of the server
+                        if (noSave && evt.data.sessionNotFound) finalSessionId = null;
                         accumulatedText =
                             `✗ ${evt.data.message}` +
                             (evt.data.hint ? `\n  ${evt.data.hint}` : "") +
@@ -355,7 +358,7 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
             }
 
             // Update session id from server response
-            if (finalSessionId && !noSave) setSessionId(finalSessionId);
+            setSessionId(finalSessionId);
 
             const assistantMsg: ChatMessage = {
                 role: "assistant",
@@ -477,6 +480,11 @@ export async function chatCommand(
     consensus?: boolean,
     experimentId?: string,
 ) {
+    if (resume && noSave) {
+        console.error(chalk.red("\n  ✗ --resume and --no-save cannot be combined: a resumed session is a saved one.\n"));
+        process.exit(1);
+    }
+
     // Auto-start the server if not running
     try {
         await ensureServerRunning();
@@ -495,6 +503,10 @@ export async function chatCommand(
 
     if (resume) {
         console.log(chalk.hex("#56B6C2")(`  Resuming session...\n`));
+    }
+
+    if (noSave) {
+        console.log(chalk.hex("#6B7280")("  Not saving — this conversation is gone when you leave\n"));
     }
 
     if (noTools) {

@@ -10,6 +10,8 @@ interface TraceContext {
 }
 
 const traceStorage = new AsyncLocalStorage<TraceContext>();
+/** Set while running code whose spans must not be stored */
+const unrecorded = new AsyncLocalStorage<true>();
 
 /**
  * Lightweight OpenTelemetry-style tracer using AsyncLocalStorage for implicit
@@ -42,6 +44,11 @@ export class Tracer {
             ...(sessionId !== undefined ? { sessionId } : {}),
         };
         return traceStorage.run(context, () => fn(traceId));
+    }
+
+    /** Run `fn` without storing the spans opened in it: they hold tool arguments, file contents included. */
+    static withoutRecording<T>(fn: () => Promise<T>): Promise<T> {
+        return unrecorded.run(true, fn);
     }
 
     /**
@@ -88,14 +95,14 @@ export class Tracer {
                 const result = await fn(span);
                 span.endTime = Date.now();
                 span.durationMs = span.endTime - span.startTime;
-                TraceCollector.record(span);
+                if (!unrecorded.getStore()) TraceCollector.record(span);
                 return result;
             } catch (err) {
                 span.endTime = Date.now();
                 span.durationMs = span.endTime - span.startTime;
                 span.status = "error";
                 span.errorMessage = err instanceof Error ? err.message : String(err);
-                TraceCollector.record(span);
+                if (!unrecorded.getStore()) TraceCollector.record(span);
                 throw err;
             }
         });

@@ -53,6 +53,8 @@ export interface GatewayOptions {
      * trace (if any) is used.
      */
     sessionId?: string;
+    /** Record usage without the text of the prompt (for chats that are not saved). */
+    withoutPrompts?: boolean;
     /** Aborting it cancels the model request in flight and refuses further ones. */
     signal?: AbortSignal;
 }
@@ -68,6 +70,7 @@ export class Gateway {
     private onModelFallback?: ModelFallbackCallback;
     private retryBaseDelayMs: number;
     private sessionId: string | undefined;
+    private withoutPrompts: boolean;
     private signal: AbortSignal | undefined;
 
     constructor(registry: ModelRegistry, onModelFallback?: ModelFallbackCallback, options: GatewayOptions = {}) {
@@ -75,6 +78,7 @@ export class Gateway {
         if (onModelFallback !== undefined) this.onModelFallback = onModelFallback;
         this.retryBaseDelayMs = options.retryBaseDelayMs ?? 500;
         this.sessionId = options.sessionId;
+        this.withoutPrompts = options.withoutPrompts ?? false;
         this.signal = options.signal;
         const { baseUrl, masterKey } = registry.getGatewayConfig();
 
@@ -610,7 +614,7 @@ export class Gateway {
             inputTokens,
             outputTokens,
             costUsd: this.computeCost(modelId, inputTokens, outputTokens),
-            promptPreview: messages.at(-1)?.content.slice(0, 200) ?? "",
+            promptPreview: this.withoutPrompts ? "" : messages.at(-1)?.content.slice(0, 200) ?? "",
         };
         const sessionId = this.sessionId ?? Tracer.currentSessionId();
         try {

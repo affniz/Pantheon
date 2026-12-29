@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { streamSSE } from "hono/streaming";
+import { streamSSE, type SSEStreamingApi } from "hono/streaming";
 import {
     ModelRegistry,
     Gateway,
@@ -13,6 +13,7 @@ import {
     SessionManager,
     SessionSummarizer,
     Orchestrator,
+    Tracer,
     PluginRegistry,
     loadConfig,
     getCapabilities,
@@ -31,6 +32,7 @@ import { scopeUserId } from "../middleware/auth.js";
 import { getAuthConfig } from "../auth/config.js";
 import { resolveWorkingDir } from "../workspace.js";
 import { semanticMemory, logMemoryError } from "../semantic.js";
+import { isUnsaved, unsavedChats } from "../unsaved-chats.js";
 import type { ChatMessage, OrchestrationEvent, RoutingDecision, ToolCall, ToolResult } from "@pantheon/shared";
 
 export const chatRouter = new Hono();
@@ -65,7 +67,7 @@ function grantsFor(sessionId: string, userId: string | undefined): Set<string> {
  *
  * Request body:
  *   { sessionId?, prompt, model?, noTools?, workingDir?, orchestrate?,
- *     consensus?, experimentId? }
+ *     consensus?, experimentId?, save? }
  *
  * SSE event stream (existing):
  *   routing  → { tier, selectedModelId, reason, confidence? }
@@ -111,6 +113,11 @@ chatRouter.post("/", async (c) => {
         consensus?: boolean;
         /** v0.8: Route through this A/B experiment ID */
         experimentId?: string;
+        /**
+         * false: store nothing of this conversation. It is kept in the server's memory;
+         * continue it by sending the `sessionId` that `done` returned.
+         */
+        save?: boolean;
     }>();
 
     const {
@@ -123,10 +130,15 @@ chatRouter.post("/", async (c) => {
         maxSubTasks = 3,
         consensus = false,
         experimentId,
+        save = true,
     } = body;
 
     if (!prompt?.trim()) {
         return c.json({ error: "prompt is required" }, 400);
+    }
+    const unsaved = !save || isUnsaved(sessionId);
+    if (unsaved && sessionId && !isUnsaved(sessionId)) {
+        return c.json({ error: "A saved session cannot be continued without saving. Leave out sessionId or save: false." }, 400);
     }
 
     // The working directory is the root of everything the agent's file and shell
@@ -139,7 +151,7 @@ chatRouter.post("/", async (c) => {
     }
     const projectDir = workspace.dir;
 
-    return streamSSE(c, async (stream) => {
+    const runTurn = async (stream: SSEStreamingApi): Promise<void> => {
         // Set once the session is known; until then there is nothing to attribute events to.
         let liveSessionId: string | undefined;
         let semantic: SemanticMemory | undefined;
@@ -161,14 +173,23 @@ chatRouter.post("/", async (c) => {
 
         try {
             const registry = new ModelRegistry();
-            const sm = new SessionManager();
+            const sessions = new SessionManager();
+            const sm = unsaved ? unsavedChats : sessions; // where the conversation is kept
 
             // Resolve or create session
             let effectiveSessionId = sessionId;
             const ownerId = scopeUserId(c);
             if (!effectiveSessionId) {
-                effectiveSessionId = await sm.create(undefined, c.get("user")?.id);
-            } else if (!(ownerId ? await sm.isAccessibleBy(effectiveSessionId, ownerId) : await sm.exists(effectiveSessionId))) {
+                effectiveSessionId = unsaved ? unsavedChats.begin(liveUserId) : await sessions.create(undefined, liveUserId);
+            } else if (unsaved) {
+                if (!unsavedChats.isAccessibleBy(effectiveSessionId, liveUserId)) {
+                    await sendEvent("error", {
+                        message: "This unsaved conversation is gone, because the Pantheon server was restarted. Send your message again to start a new one.",
+                        sessionNotFound: true,
+                    });
+                    return;
+                }
+            } else if (!(ownerId ? await sessions.isAccessibleBy(effectiveSessionId, ownerId) : await sessions.exists(effectiveSessionId))) {
                 // Someone else's session is indistinguishable from a missing one.
                 // Previously this surfaced as an opaque foreign-key error from the first insert.
                 await sendEvent("error", { message: `Session "${effectiveSessionId}" not found` });
@@ -176,6 +197,7 @@ chatRouter.post("/", async (c) => {
             }
 
             liveSessionId = effectiveSessionId;
+            if (unsaved) await sessions.openUnsaved(effectiveSessionId, liveUserId);
 
             // Load existing messages for context
             let messages: ChatMessage[] = await sm.getMessages(effectiveSessionId);
@@ -192,7 +214,7 @@ chatRouter.post("/", async (c) => {
                     sendEvent("model_fallback", { from, to, reason }).catch(() => {});
                 },
                 // Every usage record of this request is attributed to the session
-                { sessionId: effectiveSessionId, signal: turn.signal },
+                { sessionId: effectiveSessionId, signal: turn.signal, withoutPrompts: unsaved },
             );
 
             // Build episodic memory context
@@ -505,7 +527,7 @@ chatRouter.post("/", async (c) => {
                     await sm.addMessage(effectiveSessionId, assistantMsg);
 
                     // Background summarization
-                    if (fastModelId) {
+                    if (fastModelId && !unsaved) {
                         const allMsgs = await sm.getMessages(effectiveSessionId);
                         const turnCount = allMsgs.filter((m) => m.role === "user" || m.role === "assistant").length;
                         if (turnCount >= 4) {
@@ -556,7 +578,7 @@ chatRouter.post("/", async (c) => {
                     }
 
                     // Background summarization
-                    if (fastModelId) {
+                    if (fastModelId && !unsaved) {
                         const allMsgs = await sm.getMessages(effectiveSessionId);
                         const turnCount = allMsgs.filter((m) => m.role === "user" || m.role === "assistant").length;
                         if (turnCount >= 4) {
@@ -605,12 +627,18 @@ chatRouter.post("/", async (c) => {
             const { message, hint } = describeModelError(err);
             await sendEvent("error", { message, ...(hint ? { hint } : {}) });
         } finally {
+            if (unsaved && liveSessionId) {
+                await new SessionManager().delete(liveSessionId).catch((e: unknown) => {
+                    process.stderr.write(`[chat] could not remove the records of an unsaved turn: ${e instanceof Error ? e.message : String(e)}\n`);
+                });
+            }
             // Index this turn's messages for future retrieval, off the request path.
-            if (semantic && liveSessionId) {
+            if (semantic && liveSessionId && !unsaved) {
                 semantic.indexSession(liveSessionId).catch((e) => logMemoryError("indexing", e));
             }
         }
-    });
+    };
+    return streamSSE(c, (stream) => (unsaved ? Tracer.withoutRecording(() => runTurn(stream)) : runTurn(stream)));
 });
 
 /**
@@ -642,7 +670,7 @@ chatRouter.post("/respond", async (c) => {
  * from the belief that nothing happened.
  */
 async function saveInterruptedTurn(sessionId: string, messages: ChatMessage[]): Promise<void> {
-    const sm = new SessionManager();
+    const sm = isUnsaved(sessionId) ? unsavedChats : new SessionManager();
     const note: ChatMessage = {
         role: "assistant",
         content: "[This turn was stopped before it finished. Changes already made to files remain in place.]",
