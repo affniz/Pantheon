@@ -378,8 +378,8 @@ pantheon chat --budget low        # Groq-only — no orchestration
 pantheon chat --budget medium     # default — up to 3 sub-tasks
 pantheon chat --budget high       # up to 6 sub-tasks
 pantheon chat --consensus         # fan-out to all models and synthesize the best answer
-pantheon chat --orchestrate       # force multi-agent orchestration for this prompt
-pantheon chat --orchestrate false # force single-agent (skip orchestration auto-detect)
+pantheon chat --orchestrate       # always use multi-agent orchestration in this chat
+pantheon chat --orchestrate false # always use a single agent (skip orchestration auto-detect)
 
 # Sessions
 pantheon sessions list            # list recent sessions (default: 10)

@@ -28,6 +28,8 @@ interface Props {
     resume?: string | undefined;
     noSave?: boolean | undefined;
     budget?: "low" | "medium" | "high";
+    /** true: always use several agents; false: never. Default: the server decides per prompt */
+    orchestrate?: boolean | undefined;
     /** v0.8: Enable multi-model consensus fan-out */
     consensus?: boolean;
     /** v0.8: A/B experiment ID to route through */
@@ -35,7 +37,7 @@ interface Props {
 }
 
 /** Exported for tests; use `chatCommand` */
-export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, budget = "medium", consensus = false, experimentId }: Props) {
+export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSave, budget = "medium", orchestrate, consensus = false, experimentId }: Props) {
     const client = useMemo(() => new PantheonApiClient(getServerUrl()), []);
 
     // Session state
@@ -136,7 +138,7 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                 ...((noTools) ? { noTools: true } : {}),
                 workingDir: process.cwd(),
                 // Budget controls
-                ...(budget === "low" ? { orchestrate: false } : {}),
+                ...(budget === "low" ? { orchestrate: false } : orchestrate !== undefined ? { orchestrate } : {}),
                 ...(budget === "high" ? { maxSubTasks: 6 } : {}),
                 ...(budget === "medium" ? { maxSubTasks: 3 } : {}),
                 // v0.8 features
@@ -462,7 +464,14 @@ export async function chatCommand(
     budget?: "low" | "medium" | "high",
     consensus?: boolean,
     experimentId?: string,
+    orchestrate?: boolean,
 ) {
+    // Each of these answers without the agents that --orchestrate asks for
+    const without = noTools ? "--no-tools" : consensus ? "--consensus" : budget === "low" ? "--budget low" : undefined;
+    if (orchestrate && without) {
+        console.error(chalk.red(`\n  ✗ --orchestrate and ${without} cannot be combined: ${without} works without multiple agents.\n`));
+        process.exit(1);
+    }
     if (resume && noSave) {
         console.error(chalk.red("\n  ✗ --resume and --no-save cannot be combined: a resumed session is a saved one.\n"));
         process.exit(1);
@@ -517,6 +526,12 @@ export async function chatCommand(
         console.log(chalk.hex("#6B7280")("  Budget: high — up to 6 parallel sub-tasks\n"));
     }
 
+    if (orchestrate !== undefined) {
+        console.log(chalk.hex("#6B7280")(orchestrate
+            ? "  Orchestration: always — every prompt goes to multiple agents\n"
+            : "  Orchestration: off — a single agent answers\n"));
+    }
+
     if (consensus) {
         console.log(chalk.hex("#56B6C2")("  Consensus mode — fanning out to multiple models\n"));
     }
@@ -532,6 +547,7 @@ export async function chatCommand(
             resume={session?.id}
             noSave={noSave}
             budget={budget ?? "medium"}
+            orchestrate={orchestrate}
             {...(consensus ? { consensus: true } : {})}
             {...(experimentId ? { experimentId } : {})}
         />

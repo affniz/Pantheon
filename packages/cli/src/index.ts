@@ -115,6 +115,11 @@ program
         "Cost/latency budget: low (no orchestration), medium (default, up to 3 sub-tasks), high (up to 6 sub-tasks)",
         "medium"
     )
+    .addOption(
+        program.createOption("--orchestrate [when]", "Always split the work over several agents, or never: --orchestrate false (default: only for complex prompts)")
+            .choices(["true", "false"])
+            .preset("true")
+    )
     .option("--consensus", "Fan-out to multiple models and synthesize the best answer (v0.8)")
     .option("--experiment <id>", "Route through an A/B experiment (v0.8)")
     .action((opts) => chatCommand(
@@ -125,6 +130,7 @@ program
         opts.budget as "low" | "medium" | "high",
         opts.consensus ?? false,
         opts.experiment,
+        opts.orchestrate === undefined ? undefined : opts.orchestrate === "true",
     ));
 
 // ── Models ────────────────────────────────────────────────────────────────────
