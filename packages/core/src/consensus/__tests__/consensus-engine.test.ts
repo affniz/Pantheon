@@ -38,6 +38,23 @@ describe("ConsensusEngine", () => {
         { role: "user", content: "What is 2+2?" },
     ];
 
+    it("passes prompt and responses to the synthesis model exactly as they are", async () => {
+        const prompt = "Why does `echo $$` print a PID, and what are $&, $` and {{RESPONSES}}?";
+        const answers = { "model-a": "`$$` is the PID; s.replace(/x/, '$&$&')", "model-b": "Costs $$5 $' {{PROMPT}}" };
+        const mockGateway = makeMockGateway(answers);
+        const engine = new ConsensusEngine(mockGateway as any, {
+            models: ["model-a", "model-b"],
+            synthesisModelId: "synth",
+            synthesisPrompt: "Q: {{PROMPT}}\nA: {{RESPONSES}}",
+        });
+        await engine.run([{ role: "user", content: prompt }]);
+
+        const [sent] = mockGateway.complete.mock.calls.find(([, model]) => model === "synth")!;
+        expect(sent[0]!.content).toBe(
+            `Q: ${prompt}\nA: --- Model 1: model-a ---\n${answers["model-a"]}\n\n--- Model 2: model-b ---\n${answers["model-b"]}`,
+        );
+    });
+
     it("fans out to all configured models", async () => {
         const mockGateway = makeMockGateway({
             "model-a": "4",

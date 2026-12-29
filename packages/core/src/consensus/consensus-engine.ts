@@ -128,9 +128,10 @@ export class ConsensusEngine {
             .map((r, i) => `--- Model ${i + 1}: ${r.modelId} ---\n${r.content}`)
             .join("\n\n");
 
+        // One pass with a function: a replacement string would expand `$$`, `$&`… found in
+        // the text, and a second pass would fill in placeholders the user's prompt mentions.
         const synthesisPrompt = (this.config.synthesisPrompt ?? DEFAULT_SYNTHESIS_PROMPT)
-            .replace("{{PROMPT}}", prompt)
-            .replace("{{RESPONSES}}", responsesText);
+            .replace(/\{\{(PROMPT|RESPONSES)\}\}/g, (_, name) => (name === "PROMPT" ? prompt : responsesText));
 
         const systemMessage: ChatMessage = { role: "system", content: synthesisPrompt };
         // Use a simple user message so the synthesis model has clear input
