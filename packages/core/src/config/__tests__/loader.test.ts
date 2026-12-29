@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig, saveConfig, saveDefaultModel } from "../loader.js";
+import { Sandbox } from "../../sandbox/sandbox.js";
 
 const ENV = ["HOME", "LITELLM_MASTER_KEY", "LITELLM_BASE_URL"] as const;
 const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
@@ -80,5 +81,34 @@ describe("saveConfig", () => {
         fs.writeFileSync(globalFile, "gateway: { baseUrl: 'http://gw:9', masterKey: sk-mine }\n");
         saveConfig(loadConfig(), true);
         expect(loadConfig().gateway).toMatchObject({ baseUrl: "http://gw:9", masterKey: "sk-mine" });
+    });
+});
+
+describe("sandbox.execution", () => {
+    const savedMode = process.env["PANTHEON_EXEC"];
+    beforeEach(() => { delete process.env["PANTHEON_EXEC"]; });
+    afterEach(() => {
+        if (savedMode === undefined) delete process.env["PANTHEON_EXEC"];
+        else process.env["PANTHEON_EXEC"] = savedMode;
+    });
+
+    it("runs commands in containers when config.yml says so", () => {
+        fs.writeFileSync(globalFile, "sandbox:\n  execution:\n    mode: docker\n    image: python:3.13-slim\n    memory: 1g\n");
+        const { sandbox } = loadConfig();
+        expect(sandbox?.execution).toEqual({ mode: "docker", image: "python:3.13-slim", memory: "1g" });
+
+        const { executor } = Sandbox.fromConfig(base, sandbox);
+        expect(executor.kind).toBe("docker");
+        expect(executor.describe()).toContain("python:3.13-slim");
+    });
+
+    it("runs them on the host otherwise", () => {
+        fs.writeFileSync(globalFile, "sandbox:\n  denyFromDefault: [make]\n");
+        expect(Sandbox.fromConfig(base, loadConfig().sandbox).executor.kind).toBe("host");
+    });
+
+    it("refuses a mode it does not know instead of falling back to the host", () => {
+        fs.writeFileSync(globalFile, "sandbox: { execution: { mode: dokcer } }\n");
+        expect(() => Sandbox.fromConfig(base, loadConfig().sandbox)).toThrow(/Unknown execution mode/);
     });
 });

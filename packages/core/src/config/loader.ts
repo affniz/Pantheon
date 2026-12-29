@@ -99,6 +99,7 @@ export function loadConfig(): PantheonConfig {
             allowlistEnabled: parsed.sandbox?.allowlistEnabled ?? true,
             additionalAllowlist: parsed.sandbox?.additionalAllowlist ?? [],
             denyFromDefault: parsed.sandbox?.denyFromDefault ?? [],
+            ...(parsed.sandbox?.execution ? { execution: parsed.sandbox.execution } : {}),
         },
         plugins: {
             directory: parsed.plugins?.directory ?? path.join(os.homedir(), ".pantheon", "plugins"),
