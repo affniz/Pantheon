@@ -44,6 +44,23 @@ const PERMISSION_TIMEOUT_MS = 60_000;
 const pendingPermissions = new Map<string, { resolve: (decision: PermissionDecision) => void; timer: NodeJS.Timeout }>();
 
 /**
+ * Tools the user chose to "always allow", per session. Kept in memory only: after a
+ * restart the user is asked again. The oldest sessions are dropped beyond the limit.
+ */
+const MAX_SESSIONS_WITH_GRANTS = 1000;
+const sessionGrants = new Map<string, Set<string>>();
+
+function grantsFor(sessionId: string, userId: string | undefined): Set<string> {
+    // Ownerless sessions can be open to several users; each decides for themself
+    const key = `${userId ?? ""}:${sessionId}`;
+    const grants = sessionGrants.get(key) ?? new Set<string>();
+    sessionGrants.delete(key);
+    sessionGrants.set(key, grants); // most recently used last
+    if (sessionGrants.size > MAX_SESSIONS_WITH_GRANTS) sessionGrants.delete(sessionGrants.keys().next().value!);
+    return grants;
+}
+
+/**
  * POST /api/chat — Start an agentic chat turn over SSE.
  *
  * Request body:
@@ -414,8 +431,10 @@ chatRouter.post("/", async (c) => {
                             sendEvent("tool_permission_required", { toolCallId, toolName, args, safety }).catch(() => {});
                         });
                     },
-                    // Pre-approve read-only tools — no prompt needed for safe reads
-                    ["read_file", "list_directory"]
+                    // Pre-approve read-only tools — no prompt needed for safe reads (a read
+                    // of a file that usually holds credentials is not "safe", and still asks)
+                    ["read_file", "list_directory", "grep"],
+                    grantsFor(effectiveSessionId, liveUserId),
                 );
 
                 const onToolCall = (call: ToolCall, safety: "safe" | "destructive") => {

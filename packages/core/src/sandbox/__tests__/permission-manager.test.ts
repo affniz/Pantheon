@@ -79,6 +79,28 @@ describe("PermissionManager", () => {
         });
     });
 
+    describe("session grants", () => {
+        it("carry an always_allow over to the next instance and to forks", async () => {
+            const grants = new Set<string>();
+            mockPrompt.mockResolvedValue("always_allow");
+            await new PermissionManager(mockPrompt, [], grants).fork().check("search", {}, "safe");
+
+            const next = new PermissionManager(mockPrompt, [], grants);
+            expect(await next.check("search", {}, "safe")).toBe(true);
+            expect(await next.fork().check("search", {}, "safe")).toBe(true);
+            expect(mockPrompt).toHaveBeenCalledTimes(1);
+        });
+
+        it("do not hold for a destructive call of the same tool, nor keep pre-approvals", async () => {
+            const grants = new Set(["read_file"]);
+            mockPrompt.mockResolvedValue("deny");
+            const manager = new PermissionManager(mockPrompt, ["grep"], grants);
+            expect(await manager.check("read_file", { path: ".env" }, "destructive")).toBe(false);
+            expect(mockPrompt).toHaveBeenCalledTimes(1);
+            expect([...grants]).toEqual(["read_file"]);
+        });
+    });
+
     describe("fork()", () => {
         it("child inherits parent alwaysAllowed grants", async () => {
             // Grant always_allow for "read" in the parent
