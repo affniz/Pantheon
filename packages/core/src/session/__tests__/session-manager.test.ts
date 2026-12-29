@@ -27,7 +27,22 @@ describe.each(BACKENDS)('SessionManager [$name]', (backend) => {
         expect(session?.isArchived).toBe(false);
     });
 
-    it('list returns sessions ordered by createdAt desc', async () => {
+    it('list puts the session used last first, not the one created last', async () => {
+        const base = new Date('2024-01-01T00:00:00.000Z').getTime();
+        vi.useFakeTimers();
+        vi.setSystemTime(base);
+        const older = await manager.create('older');
+        vi.setSystemTime(base + 1000);
+        const newer = await manager.create('newer');
+        vi.setSystemTime(base + 2000);
+        await manager.addMessage(older, { role: 'user', content: 'one more thing' });
+        vi.useRealTimers();
+
+        expect((await manager.list()).map((s) => s.id)).toEqual([older, newer]);
+        expect((await manager.list({ limit: 1 })).map((s) => s.id)).toEqual([older]);
+    });
+
+    it('list returns unused sessions newest first', async () => {
         // Ensure sessions have distinct timestamps by controlling time
         const base = new Date('2024-01-01T00:00:00.000Z').getTime();
         vi.useFakeTimers();
