@@ -201,7 +201,7 @@ memory:
 ```
 
 ```bash
-pantheon memory reindex                       # embed conversations from before it was enabled
+pantheon memory reindex                       # embed conversations from before it was enabled, or after changing embeddingModel
 pantheon memory search "how did we set up connection pooling"
 pantheon memory status                        # → Search: pgvector | in-process
 ```

@@ -159,9 +159,29 @@ describe.each(VARIANTS)("semantic memory [$name]", ({ backend, pgvector }) => {
 
         const other = new SemanticMemory(new FakeEmbedder("other-model", 32), { minScore: 0 }, getDb());
         expect(await other.search("graphql schema stitching")).toEqual([]);
-        // …and it indexes the same session independently, without clashing
+        // …and it indexes the same session independently: the old message as well as the new one
         await sessions.addMessage(id, { role: "user", content: "graphql subscriptions over websockets" });
-        expect(await other.indexSession(id)).toBe(1);
+        expect(await other.indexSession(id)).toBe(2);
+    });
+
+    it("can index everything again after the embedding model was changed", async () => {
+        const id = await session("s", [["user", "graphql schema stitching federation gateway"]]);
+        await memory.indexSession(id);
+        // As stored by versions whose ids did not include the model
+        await rawExecutor(getDb()).exec("UPDATE memory_chunks SET id = '1:0'");
+
+        const embedder = new FakeEmbedder("other-model", 32);
+        const other = new SemanticMemory(embedder, { minScore: 0 }, getDb());
+        expect(await other.indexAll()).toEqual({ sessions: 1, chunks: 1 });
+        expect((await other.search("graphql schema stitching")).map((h) => h.sessionId)).toEqual([id]);
+
+        // Once is enough: the next turn embeds nothing new
+        const before = embedder.calls.length;
+        expect(await other.indexSession(id)).toBe(0);
+        expect(embedder.calls.length).toBe(before);
+        // …and going back to the first model finds its index still there
+        expect(await memory.indexSession(id)).toBe(0);
+        expect(await memory.search("graphql schema stitching")).toHaveLength(1);
     });
 
     it("buildContext produces a prompt block, or nothing when no memory is relevant", async () => {
