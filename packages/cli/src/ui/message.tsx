@@ -70,7 +70,9 @@ export function StreamingMessage({ text }: StreamingMessageProps) {
       <Text bold color={theme.colors.accent}>
         assistant ›
       </Text>
-      <Box paddingLeft={2}>
+      {/* A column gives the text the full width. In a row, the first text to arrive was
+          laid out in the width of the lone cursor: one character per line. */}
+      <Box paddingLeft={2} flexDirection="column">
         {/* The cursor always occupies its cell and blinks by colour. Removing it
             emptied the line while waiting for the first token, so the line's
             height toggled and everything below jumped. */}
