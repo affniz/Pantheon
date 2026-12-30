@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import yaml from "js-yaml";
+import { HostExecutor } from "@pantheon/core";
 
 /**
  * Repeatable end-to-end tasks, run against the real stack (server, gateway, model).
@@ -127,12 +127,18 @@ export interface RunObservation {
     toolNames: string[];
 }
 
-function runCommand(command: string, cwd: string): Promise<{ ok: boolean; output: string }> {
-    return new Promise((resolve) => {
-        execFile("sh", ["-c", command], { cwd, timeout: 120_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-            resolve({ ok: !error, output: `${stdout}${stderr}`.trim().slice(-400) });
-        });
-    });
+const CHECK_TIMEOUT_MS = 120_000;
+
+/**
+ * Run a check's command the way agents' commands are run: a timeout stops everything it
+ * started, not only the shell, and it does not see API keys — it runs code a model wrote.
+ */
+async function runCommand(command: string, cwd: string, timeoutMs: number): Promise<{ ok: boolean; output: string }> {
+    const result = await new HostExecutor().run({ command, cwd, timeoutMs });
+    const problem = result.spawnError
+        ?? (result.timedOut ? `timed out after ${timeoutMs / 1000}s` : result.outputLimitExceeded ? "stopped: too much output" : "");
+    const output = `${result.stdout}${result.stderr}`.trim().slice(-400);
+    return { ok: result.exitCode === 0 && !problem, output: [output, problem].filter(Boolean).join("\n") };
 }
 
 /** Resolve a path named by a check, refusing to leave the task's project. */
@@ -144,7 +150,7 @@ function inProject(projectDir: string, relative: string): string {
     return resolved;
 }
 
-export async function evaluateCheck(check: EvalCheck, seen: RunObservation): Promise<CheckResult> {
+export async function evaluateCheck(check: EvalCheck, seen: RunObservation, timeoutMs = CHECK_TIMEOUT_MS): Promise<CheckResult> {
     const label = describeCheck(check);
     const read = (p: string) => fs.readFileSync(inProject(seen.projectDir, p), "utf-8");
     try {
@@ -164,7 +170,7 @@ export async function evaluateCheck(check: EvalCheck, seen: RunObservation): Pro
             return { check: label, passed: read(check.file_equals.path).trim() === check.file_equals.text.trim() };
         }
         if ("command" in check) {
-            const { ok, output } = await runCommand(check.command, seen.projectDir);
+            const { ok, output } = await runCommand(check.command, seen.projectDir, timeoutMs);
             return { check: label, passed: ok, ...(ok || !output ? {} : { detail: output }) };
         }
         if ("response_contains" in check) {

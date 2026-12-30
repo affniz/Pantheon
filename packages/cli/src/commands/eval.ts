@@ -45,6 +45,11 @@ export async function evalCommand(
     console.log(`  ${brand.bold("◆")} ${chalk.white.bold("Pantheon eval")} ${dim(`${tasks.length} task(s) from ${where}`)}`);
     console.log(`  ${dim("─".repeat(78))}`);
 
+    // Commands of checks are stopped when this process exits. A signal alone would end it without
+    // that, and Ctrl-C does not reach them, as they run in process groups of their own.
+    process.once("SIGINT", () => process.exit(130));
+    process.once("SIGTERM", () => process.exit(143));
+
     const report = await runEval(client, tasks, {
         keep: Boolean(opts.keep),
         onTaskStart: (task) => {
