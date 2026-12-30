@@ -1,35 +1,42 @@
 # @pantheon-plugins/github
 
-GitHub integration plugin for Pantheon, powered by the official [MCP GitHub server](https://github.com/modelcontextprotocol/servers/tree/main/src/github).
+GitHub integration plugin for Pantheon, powered by GitHub's own [MCP server](https://github.com/github/github-mcp-server).
 
 ## Prerequisites
 
-- A GitHub personal access token with `repo`, `issues`, and `pull_requests` scopes
-- `npx` available in your PATH
+- [Docker](https://www.docker.com/), running: the server is a container that Pantheon starts when needed
+- A GitHub [personal access token](https://github.com/settings/personal-access-tokens): fine-grained, with access to the contents, issues and pull requests of the repositories you want to use, or a classic one with the `repo` scope
 
 ## Installation
 
 ```bash
-export GITHUB_TOKEN=ghp_your_token_here
+# Once, so that the first chat does not have to wait for the download
+docker pull ghcr.io/github/github-mcp-server:v2.4.2@sha256:ee8e77d5aef64020a222d95900fc91064259dfd683b71db315c79a618d8eec97
+
+export GITHUB_TOKEN=github_pat_your_token_here
 pantheon plugins install ./plugins/github
 ```
 
+**Upgrading from 0.1.0**, which used the archived `@modelcontextprotocol/server-github`: do the same again, then `pantheon server stop`. Some tools have new names, e.g. `create_issue` is now part of `issue_write`.
+
+The image is pinned to one release. To use a newer one, change it in `pantheon-plugin.json` and install the plugin again.
+
 ## Available Tools
 
-Tools are auto-discovered from the MCP server on startup, and prefixed with `github_` (the model calls `github_create_issue`):
+Tools are auto-discovered from the MCP server on startup, and prefixed with `github_` (the model calls `github_issue_write`). Among them:
 
 | Tool | Description |
 |------|-------------|
-| `create_issue` | Create a new issue in a repository |
-| `list_issues` | List issues with optional filters |
-| `get_issue` | Get issue details by number |
+| `issue_read` | Details, comments and sub-issues of an issue |
+| `issue_write` | Create or update an issue |
+| `list_issues`, `search_issues` | Find issues |
+| `pull_request_read` | Details, diff, files, reviews and status of a pull request |
 | `create_pull_request` | Open a pull request |
-| `list_pull_requests` | List PRs with optional filters |
+| `list_pull_requests` | List pull requests with optional filters |
 | `search_code` | Full-text code search across GitHub |
 | `get_file_contents` | Read a file from a repository |
 | `create_or_update_file` | Create or update a file in a repository |
-| `fork_repository` | Fork a repository |
-| `create_branch` | Create a new branch |
+| `create_branch`, `fork_repository` | Create a branch, fork a repository |
 
 ## Usage
 
@@ -46,7 +53,7 @@ pantheon chat "Search for all usages of deprecated_function in the owner/repo co
 Set required environment variables before starting Pantheon:
 
 ```bash
-export GITHUB_TOKEN=ghp_xxxxxxxxxxxx
+export GITHUB_TOKEN=github_pat_xxxxxxxxxxxx
 ```
 
 Or add to your shell profile (`.bashrc`, `.zshrc`).
@@ -54,5 +61,5 @@ Or add to your shell profile (`.bashrc`, `.zshrc`).
 ## Security
 
 - GitHub tools are classified as `destructive` (they can modify repositories)
-- The permission system will prompt before each write operation unless you set "Always Allow"
+- So you are asked before every call; there is no "always allow" for them
 - The MCP server only has access to repositories within your token's scope

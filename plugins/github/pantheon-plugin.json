@@ -1,20 +1,24 @@
 {
   "name": "@pantheon-plugins/github",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "GitHub integration via MCP — issues, PRs, repos, code search, file management",
   "author": "Pantheon Contributors",
   "license": "MIT",
   "mcp": {
     "transport": "stdio",
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-github"],
+    "command": "docker",
+    "args": [
+      "run", "-i", "--rm",
+      "-e", "GITHUB_PERSONAL_ACCESS_TOKEN",
+      "ghcr.io/github/github-mcp-server:v2.4.2@sha256:ee8e77d5aef64020a222d95900fc91064259dfd683b71db315c79a618d8eec97"
+    ],
     "env": {
       "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
     }
   },
   "env": {
     "GITHUB_TOKEN": {
-      "description": "GitHub personal access token with repo, issues, and pull_requests scopes",
+      "description": "GitHub personal access token: classic with the repo scope, or fine-grained with access to contents, issues and pull requests",
       "required": true
     }
   }

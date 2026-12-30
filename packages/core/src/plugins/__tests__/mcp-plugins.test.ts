@@ -211,7 +211,7 @@ describe("plugins with an MCP server", () => {
 
     // The bundled manifests, with stand-ins for the commands that would download the servers
     it.each([
-        { name: "github", command: "npx", vars: { GITHUB_TOKEN: "t1" }, expected: { GITHUB_PERSONAL_ACCESS_TOKEN: "t1" } },
+        { name: "github", command: "docker", vars: { GITHUB_TOKEN: "t1" }, expected: { GITHUB_PERSONAL_ACCESS_TOKEN: "t1" } },
         { name: "jira", command: "uvx", vars: { JIRA_URL: "u", JIRA_USERNAME: "n", JIRA_API_TOKEN: "t2" }, expected: { JIRA_URL: "u", JIRA_USERNAME: "n", JIRA_API_TOKEN: "t2" } },
     ])("connects the bundled $name plugin", async ({ name, command, vars, expected }) => {
         const bin = path.join(dir, "bin");
