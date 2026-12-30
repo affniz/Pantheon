@@ -217,6 +217,8 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                     case "error":
                         // An unsaved conversation does not survive a restart of the server
                         if (noSave && evt.data.sessionNotFound) finalSessionId = null;
+                        // The server has the message: stay in its session, so "try again" makes sense
+                        else if (evt.data.sessionId) finalSessionId = evt.data.sessionId;
                         accumulatedText =
                             `✗ ${evt.data.message}` +
                             (evt.data.hint ? `\n  ${evt.data.hint}` : "") +

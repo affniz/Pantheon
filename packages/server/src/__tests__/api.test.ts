@@ -445,10 +445,9 @@ describe("chat", () => {
     it("turns a gateway failure into an error event while keeping the user's message", async () => {
         gatewayScript.fail = true;
         const events = await sse(await api("POST", "/api/chat", { prompt: "hi", noTools: true }));
-        expect(events.at(-1)).toEqual({ event: "error", data: { message: "gateway unavailable" } });
-
         const [session] = await new core.SessionManager().list();
         expect(session?.messageCount).toBe(1);
+        expect(events.at(-1)).toEqual({ event: "error", data: { message: "gateway unavailable", sessionId: session?.id } });
     });
 
     it("POST /api/chat/respond 404s when no permission request is pending", async () => {
