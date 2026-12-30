@@ -100,8 +100,15 @@ export async function startChat(options: {
             await shows("type a message...");
             await press(message);
             await shows(message);
-            await press("\r");
-            await shows("streaming...");
+            // On a busy machine Enter can arrive before the input box has taken in the text it
+            // shows, and is ignored; pressing it again after a message was sent does nothing.
+            const enter = setInterval(() => stdin.press("\r"), 250);
+            try {
+                await press("\r");
+                await shows("streaming...");
+            } finally {
+                clearInterval(enter);
+            }
         },
         async stop() {
             app.unmount();
