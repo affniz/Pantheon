@@ -161,9 +161,8 @@ export class Gateway {
 
     /**
      * Parse tool-call arguments emitted by the model. Models occasionally emit
-     * malformed JSON; instead of failing the whole completion we surface the
-     * problem to the agent loop as an empty argument object plus a parse error,
-     * which the tool will reject with a clear message the model can act on.
+     * malformed JSON; instead of failing the whole completion we pass the problem
+     * on as `argumentsError`, which the agent loop reports back to the model.
      */
     private parseToolArguments(raw: string): { args: Record<string, unknown>; parseError?: string } {
         if (!raw || raw.trim() === "") return { args: {} };
@@ -544,7 +543,7 @@ export class Gateway {
                                 `[gateway] malformed tool arguments for "${tc.function.name}": ${parseError}\n`
                             );
                         }
-                        return { id: tc.id, name: tc.function.name, arguments: args };
+                        return { id: tc.id, name: tc.function.name, arguments: args, ...(parseError ? { argumentsError: parseError } : {}) };
                     });
                     span.attributes.returnedToolCalls = toolCalls.map((tc) => tc.name);
                     if (parseErrors.length > 0) span.attributes.toolArgumentParseErrors = parseErrors;

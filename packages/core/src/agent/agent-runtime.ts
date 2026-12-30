@@ -431,12 +431,15 @@ export class AgentRuntime {
                     allToolCalls.push(toolCall);
 
                     const tool = this.toolRegistry.get(toolCall.name);
-                    if (!tool) {
-                        // Unknown tool — return error to LLM
+                    if (!tool || toolCall.argumentsError) {
+                        // Cannot be run — tell the LLM why
                         const result: ToolResult = {
                             toolCallId: toolCall.id,
                             name: toolCall.name,
-                            content: `Error: Unknown tool "${toolCall.name}". Available tools: ${this.toolRegistry.list().map((t) => t.definition.name).join(", ")}`,
+                            content: tool
+                                ? `Error: "${toolCall.name}" was not run, because the arguments you sent could not be read: ${toolCall.argumentsError}. ` +
+                                  "Send the call again with one complete JSON object. If the arguments were cut off, do the work in smaller steps."
+                                : `Error: Unknown tool "${toolCall.name}". Available tools: ${this.toolRegistry.list().map((t) => t.definition.name).join(", ")}`,
                             isError: true,
                         };
                         allToolResults.push(result);

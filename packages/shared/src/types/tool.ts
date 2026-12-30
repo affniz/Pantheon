@@ -33,6 +33,8 @@ export interface ToolCall {
     id: string;
     name: string;
     arguments: Record<string, unknown>;
+    /** Set when the model's arguments could not be read (`arguments` is then empty): do not run the call */
+    argumentsError?: string;
 }
 
 /** Result of executing a tool */
