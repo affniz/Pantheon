@@ -1,6 +1,4 @@
-// Load .env from the project root before anything else
-try { (process as any).loadEnvFile(); } catch { /* no .env — ok */ }
-
+import "./env.js";
 import { serve } from "@hono/node-server";
 import { initDb, closeDb, dialectOf, describeTarget, resolveDatabaseTarget, TraceCollector, Sandbox, loadConfig, mcpConnections, SessionManager } from "@pantheon/core";
 import { app, injectWebSocket } from "./app.js";

@@ -421,6 +421,34 @@ describe("end-to-end: single agent", () => {
         expect(textOf(events)).toBe("Hello! How can I help?");
     });
 
+    it("follows the settings of the project each message is about", async () => {
+        const other = fs.realpathSync(fs.mkdtempSync(path.join(tmpHome, "project-")));
+        fs.mkdirSync(path.join(other, ".pantheon"));
+        fs.writeFileSync(path.join(other, ".pantheon", "config.yml"), "routing: { tiers: { simple: llama-smart } }\nsandbox: { denyFromDefault: [echo] }\ngateway: { baseUrl: 'http://127.0.0.1:1' }\n");
+        const turn = async (workingDir: string, sessionId?: string) => {
+            script("simple", [{ toolCall: { id: `call_${n}`, name: "shell", args: { command: "echo hello-there" } } }, { content: "Done." }]);
+            const events = await chat({ prompt: "run the script", workingDir, orchestrate: false, ...(sessionId ? { sessionId } : {}) });
+            return {
+                model: events.find((e) => e.event === "routing")!.data["selectedModelId"],
+                output: String(events.find((e) => e.event === "tool_result")!.data["content"]),
+                warnings: events.filter((e) => e.event === "warning").map((e) => String(e.data["message"])),
+                sessionId: sessionOf(events),
+            };
+        };
+
+        const here = await turn(project);
+        expect(here).toMatchObject({ model: "deepseek-v4-flash", warnings: [] });
+        expect(here.output).toContain("hello-there");
+
+        const there = await turn(other); // the gateway it names is not used, or this would fail
+        expect(there.model).toBe("llama-smart");
+        expect(there.output).toMatch(/echo.*(not|allow)/i);
+        expect(there.warnings).toEqual([expect.stringContaining("sets gateway,")]);
+        expect((await turn(other, there.sessionId)).warnings).toEqual([]);
+
+        expect(await turn(project)).toMatchObject({ model: "deepseek-v4-flash", warnings: [] });
+    });
+
     it("an unreachable classifier does not fail the request", async () => {
         const queue: Reply[] = [{ content: "Here is the refactor." }];
         respond = (req) => (systemOf(req).startsWith("You are a task complexity classifier") ? { status: 400 } : queue.shift() ?? { content: "?" });

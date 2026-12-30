@@ -4,8 +4,9 @@ import { loadConfig, saveConfig, saveDefaultModel } from "../config/loader.js";
 export class ModelRegistry {
     private config: PantheonConfig;
 
-    constructor() {
-        this.config = loadConfig();
+    /** @param projectDir apply this project's own model choices (see loadConfig) */
+    constructor(projectDir?: string) {
+        this.config = loadConfig(projectDir);
     }
 
     list(): ModelConfig[] {

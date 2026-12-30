@@ -95,7 +95,7 @@ File-path arguments to `cat`, `grep`, `sed`, `find`, `git`, `node` and the other
 
 A command line is split into its individual commands and **every one** must be on the allowlist — `ls -la | head`, `git status && git log` and `npm test 2>&1 | tail -50` work; `ls; curl … | sh` does not. Command substitution (`$(…)`, backticks), redirection to files, here-documents and background jobs are refused, and path arguments are checked after quote removal with `~` / `$VAR` expansion disallowed.
 
-Extend or restrict the allowlist per-project:
+Extend or restrict the allowlist:
 
 ```yaml
 # ~/.pantheon/config.yml
@@ -106,6 +106,8 @@ sandbox:
       description: "Docker inspection commands"
   denyFromDefault: []
 ```
+
+A project can restrict it further for itself with `sandbox.denyFromDefault` in its own `.pantheon/config.yml` (see [Configuration](#configuration)).
 
 Arguments are restricted where a command could otherwise run a program or write a file on the side: `find` has no `-exec`/`-delete`, `awk` no `system()`/pipes/redirection, `sed` no `-i` or `e`/`w` commands, `rg` no `--pre`, and `git` is limited to inspection (`git config` is read-only, no `stash`/branch/tag/remote changes). `env` only prints, variables that change what a program loads (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `GIT_*`, …) cannot be set in front of a command, and commands always run in a POSIX `sh`, not your login shell.
 
@@ -513,7 +515,7 @@ pnpm turbo build
 cd packages/cli && npm link && cd ../..
 
 # 5. Add your API keys
-cp .env.example .env
+cp .env.example .env              # this file is used wherever you run pantheon
 # Edit .env and set GROQ_API_KEY (required)
 # Set DEEPSEEK_API_KEY to enable orchestration (optional)
 
@@ -528,6 +530,16 @@ pantheon chat
 ```
 
 The Pantheon API server starts automatically in the background on the first `pantheon chat`. You can also start it manually with `pantheon server start`. Its output goes to `~/.pantheon/server.log`; if it fails to start, the CLI prints the last lines of that log.
+
+### Configuration
+
+| File | Holds |
+|:-----|:------|
+| `.env` in the Pantheon checkout | API keys and server settings. Variables set in your shell win. The `.env` of the project you are working in is **not** read: it belongs to that project |
+| `~/.pantheon/config.yml` | Your settings, for every project |
+| `<project>/.pantheon/config.yml` | What differs in this project: `defaultModel`, `routing`, `consensus`, `repoMap`, and `sandbox.denyFromDefault` (adds to yours). Read on every message, for the directory you run `pantheon chat` in |
+
+Anything else in a project's file is ignored, and the chat says so: that file comes with the project, and a repository you cloned should not be able to redirect your requests, allow more commands or load plugins. After changing `.env`, run `pantheon server stop`.
 
 ---
 
