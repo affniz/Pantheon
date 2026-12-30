@@ -192,7 +192,7 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                     case "tool_permission_expired": {
                         const d = evt.data;
                         removePrompt(d.toolCallId);
-                        accumulatedText += `\n⚠  ${d.toolName} was denied: no answer within ${d.afterSeconds} seconds\n`;
+                        accumulatedText += `\n⚠  ${d.toolName} was not run: no answer within ${d.afterSeconds} seconds\n`;
                         setStreamedText(accumulatedText);
                         break;
                     }

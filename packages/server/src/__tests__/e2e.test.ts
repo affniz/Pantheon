@@ -371,7 +371,7 @@ describe("end-to-end: single agent", () => {
         expect(fs.existsSync(path.join(project, "unwanted.txt"))).toBe(false);
     });
 
-    it("tells the client when nobody answered in time, and denies", async () => {
+    it("tells the client and the model when nobody answered in time, and does not run the call", async () => {
         script("simple 0.9", [
             { toolCall: { id: "call_1", name: "write_file", args: { path: "late.txt", content: "x" } } },
             { content: "Not written." },
@@ -389,6 +389,9 @@ describe("end-to-end: single agent", () => {
             expect(JSON.parse(expired[1]!)).toEqual({ toolCallId, toolName: "write_file", afterSeconds: 60 });
             expect(sse).toContain("event: done");
             expect(fs.existsSync(path.join(project, "late.txt"))).toBe(false);
+            const told = String(requests.filter((r) => r.tools).at(-1)!.messages.at(-1)!.content);
+            expect(told).toMatch(/^Not run: Nobody answered the approval request within 60 seconds/);
+            expect(told).not.toMatch(/denied/i);
 
             const late = await app.request("/api/chat/respond", { method: "POST", headers: headers(true), body: JSON.stringify({ toolCallId, decision: "allow_once" }) });
             expect(late.status).toBe(404);
