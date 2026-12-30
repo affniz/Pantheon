@@ -337,6 +337,17 @@ describe("Gateway — requests with tools", () => {
         expect(summary()).toEqual(["m+tools", "m"]);
     });
 
+    it("reports the chosen model's error, not that of a fallback nobody set up", async () => {
+        const { gateway, asked } = setup(["a", "b"], (p) => new Error(p.model === "a" ? "402 Insufficient Balance" : "401 invalid api key"));
+        await expect(gateway.complete(MESSAGES, "a", TOOLS)).rejects.toThrow("Insufficient Balance");
+        expect(asked.map((p) => p.model)).toEqual(["a", "b"]);
+
+        // … also when the fallback was asked once more, without its tools
+        const second = setup(["a", "b"], (p) => new Error(p.model === "a" ? "402 Insufficient Balance" : p.tools ? TOOL_ERROR : "500 broken"));
+        await expect(second.gateway.complete(MESSAGES, "a", TOOLS)).rejects.toThrow("Insufficient Balance");
+        expect(second.summary().at(-1)).toBe("b");
+    });
+
     it("reports the tool failure when answering without tools fails too", async () => {
         const { gateway } = setup(["other"], (p) => new Error(p.tools ? TOOL_ERROR : "400 something secondary"));
         await expect(gateway.complete(MESSAGES, "m", TOOLS)).rejects.toThrow(/tool_use_failed/);
@@ -413,13 +424,13 @@ describe("Gateway — stream() failover", () => {
         expect(create).toHaveBeenCalledTimes(1);
     });
 
-    it("throws the last error when every model in the chain fails", async () => {
+    it("reports the chosen model's error when every model in the chain fails", async () => {
         const registry = makeRegistry(["m1", "m2"], ["m1", "m2"]);
         const gateway = new Gateway(registry as any, undefined, FAST);
         patchCompletionsFn(gateway, async (params) => failingStream(`${params.model} down`));
 
         const { generator } = await gateway.stream(MESSAGES, "m1");
-        await expect(collect(generator)).rejects.toThrow("m2 down");
+        await expect(collect(generator)).rejects.toThrow("m1 down");
     });
 });
 
