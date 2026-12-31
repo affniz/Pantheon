@@ -101,6 +101,26 @@ describe("evaluateCheck", () => {
         expect(result).toMatchObject({ passed: false, detail: expect.stringContaining("outside the project") });
     });
 
+    it("a command check that takes too long is stopped with everything it started, and says so", async () => {
+        const seen = project({});
+        const started = Date.now();
+        const result = await evaluateCheck({ command: "sleep 300 & echo $! > pid; echo waiting; wait" }, seen, 300);
+        expect(result).toMatchObject({ passed: false, detail: "waiting\ntimed out after 0.3s" });
+        expect(Date.now() - started).toBeLessThan(10_000);
+
+        const pid = Number(fs.readFileSync(path.join(seen.projectDir, "pid"), "utf-8"));
+        await expect.poll(() => { try { return process.kill(pid, 0); } catch { return "gone"; } }).toBe("gone");
+    });
+
+    it("command checks do not see API keys", async () => {
+        process.env["EVAL_TEST_API_KEY"] = "secret";
+        try {
+            expect((await evaluateCheck({ command: 'test -z "$EVAL_TEST_API_KEY"' }, project({}))).passed).toBe(true);
+        } finally {
+            delete process.env["EVAL_TEST_API_KEY"];
+        }
+    });
+
     it("command checks run in the project and report the tail of the output on failure", async () => {
         const seen = project({ "a.txt": "x" });
         expect(await passed({ command: "test -f a.txt" }, seen)).toBe(true);
