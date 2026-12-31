@@ -317,7 +317,7 @@ export class Gateway {
                 ? chain
                 : [decision.selectedModelId];
 
-        let lastError: unknown;
+        let firstError: unknown;
         for (let i = 0; i < candidates.length; i++) {
             const modelId = candidates[i]!;
             let yielded = false;
@@ -329,16 +329,16 @@ export class Gateway {
                 return;
             } catch (err) {
                 if (yielded || this.signal?.aborted) throw err;
-                lastError = err;
+                if (i === 0) firstError = err;
                 const reason = err instanceof Error ? err.message : String(err);
+                process.stderr.write(`[gateway] stream failover: model "${modelId}" failed: ${reason}\n`);
                 const nextModel = candidates[i + 1];
                 if (!nextModel) break;
-                process.stderr.write(`[gateway] stream failover: model "${modelId}" failed: ${reason}\n`);
                 process.stderr.write(`[gateway] stream failover: trying "${nextModel}"\n`);
                 this.onModelFallback?.(modelId, nextModel, reason);
             }
         }
-        throw lastError;
+        throw firstError;
     }
 
     /**
@@ -369,6 +369,8 @@ export class Gateway {
     /**
      * Walks the failover chain in order, trying each model until one succeeds.
      * Calls onModelFallback when switching models so callers can emit SSE events.
+     * When all fail, the error is the first model's: that is the one the user chose, and
+     * a fallback often fails only because it was never set up. The log has every error.
      *
      * Every model is tried with the tools first. Only when all have failed, and one of
      * them because of the tools, is that one asked to answer without them — an agent
@@ -384,7 +386,7 @@ export class Gateway {
         message: ChatMessage;
         usage: { inputTokens: number; outputTokens: number };
     }> {
-        let lastError: unknown;
+        let firstError: unknown;
         let toolTrouble: { modelId: string; error: unknown } | undefined;
         for (let i = 0; i < chain.length; i++) {
             const modelId = chain[i]!;
@@ -394,7 +396,7 @@ export class Gateway {
             } catch (err) {
                 // Part of the answer was already streamed — another model would repeat it.
                 if (err instanceof PartialStreamError || this.signal?.aborted) throw err;
-                lastError = err;
+                if (i === 0) firstError = err;
                 if (tools && tools.length > 0 && mayWorkWithoutTools(err)) toolTrouble ??= { modelId, error: err };
                 const reason = err instanceof Error ? err.message : String(err);
                 process.stderr.write(`[gateway] failover: model "${modelId}" failed: ${reason}\n`);
@@ -420,10 +422,10 @@ export class Gateway {
             try {
                 return await this._completeSingleModel([...messages, note], modelId, undefined, options);
             } catch (err) {
-                throw err instanceof PartialStreamError ? err : error;
+                throw err instanceof PartialStreamError ? err : firstError;
             }
         }
-        throw lastError;
+        throw firstError;
     }
 
     /**
