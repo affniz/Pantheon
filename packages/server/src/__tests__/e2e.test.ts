@@ -47,7 +47,7 @@ const llm = http.createServer(async (req, res) => {
 
     if (reply.status && reply.status >= 400) {
         res.writeHead(reply.status, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: { message: "scripted failure", type: "invalid_request_error" } }));
+        res.end(JSON.stringify({ error: { message: reply.status === 413 ? "Request too large for model" : "scripted failure", type: "invalid_request_error" } }));
         return;
     }
 
@@ -466,6 +466,30 @@ describe("end-to-end: single agent", () => {
         const events = await chat({ prompt: "refactor the config loader", workingDir: project, model: "deepseek-v4-flash" });
         expect(events.at(-1)!.event).toBe("error");
         expect(String(events.at(-1)!.data["message"])).toMatch(/scripted failure|400/);
+    }, 20_000);
+
+    it("a first message that failed is still there when the user tries again", async () => {
+        const count = async () => (await new core.SessionManager().list({ includeArchived: true, limit: 500 })).length;
+        const before = await count();
+        for (const save of [true, false]) {
+            respond = () => ({ status: 400 });
+            const failed = await chat({ prompt: "write the changelog", workingDir: project, model: "deepseek-v4-flash", save });
+            const sessionId = failed.at(-1)!.data["sessionId"];
+            expect(failed.at(-1)).toMatchObject({ event: "error", data: { sessionId: expect.any(String) } });
+
+            script("simple", [{ content: "Written." }]);
+            expect(textOf(await chat({ prompt: "try again", sessionId, workingDir: project, model: "deepseek-v4-flash", save }))).toBe("Written.");
+            const asked = requests.filter((r) => r.tools).at(-1)!.messages.filter((m) => m.role === "user").map((m) => m.content);
+            expect(asked).toEqual(["write the changelog", "try again"]);
+        }
+        expect(await count()).toBe(before + 1);
+    }, 20_000);
+
+    it("a first message too large for the model is not carried into the next one", async () => {
+        respond = () => ({ status: 413 });
+        const events = await chat({ prompt: "summarise this", workingDir: project, model: "deepseek-v4-flash" });
+        expect(events.at(-1)!.event).toBe("error");
+        expect(events.at(-1)!.data).not.toHaveProperty("sessionId");
     }, 20_000);
 
     it("--no-tools streams a plain answer and skips tool messages from earlier turns", async () => {

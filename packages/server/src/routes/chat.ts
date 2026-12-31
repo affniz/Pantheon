@@ -28,6 +28,7 @@ import {
     eventBus,
     structuralSignals,
     describeModelError,
+    permanentFailure,
 } from "@pantheon/core";
 import type { ABResolution, PermissionDecision, SemanticMemory } from "@pantheon/core";
 import { scopeUserId } from "../middleware/auth.js";
@@ -79,7 +80,7 @@ function grantsFor(sessionId: string, userId: string | undefined): Set<string> {
  *   tool_permission_expired → { toolCallId, toolName, afterSeconds } (nobody answered: not run)
  *   tool_result → { toolCallId, content, isError }
  *   done     → { sessionId, iterations }
- *   error    → { message }
+ *   error    → { message, hint?, sessionId? } (send sessionId with the next message to carry on)
  *
  * SSE event stream (v0.6 orchestration):
  *   orchestration_start → { planId, taskCount }
@@ -638,7 +639,10 @@ chatRouter.post("/", async (c) => {
             // error (with every fallback LiteLLM tried) goes to the server log.
             process.stderr.write(`[chat] request failed: ${err instanceof Error ? err.message : String(err)}\n`);
             const { message, hint } = describeModelError(err);
-            await sendEvent("error", { message, ...(hint ? { hint } : {}) });
+            // The message is stored, so the conversation can go on. Except in a new session whose
+            // first message is too large: every later request would include it, and fail as well.
+            const resumable = sessionId || permanentFailure(err) !== "too-large";
+            await sendEvent("error", { message, ...(hint ? { hint } : {}), ...(liveSessionId && resumable ? { sessionId: liveSessionId } : {}) });
         } finally {
             if (unsaved && liveSessionId) {
                 await new SessionManager().delete(liveSessionId).catch((e: unknown) => {

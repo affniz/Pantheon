@@ -5,7 +5,7 @@ export { ModelRegistry } from "./registry/model-registry.js";
 export { Gateway } from "./gateway/gateway.js";
 export type { ModelFallbackCallback, GatewayOptions, CompleteOptions } from "./gateway/gateway.js";
 export { Classifier, structuralSignals } from "./router/classifier.js";
-export { describeModelError } from "./gateway/errors.js";
+export { describeModelError, permanentFailure } from "./gateway/errors.js";
 export type { DescribedError } from "./gateway/errors.js";
 export { CostTracker } from "./cost/tracker.js";
 export { Sandbox, splitShellCommand } from "./sandbox/sandbox.js";
