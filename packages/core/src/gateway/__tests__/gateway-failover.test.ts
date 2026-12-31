@@ -428,7 +428,7 @@ describe("Gateway — tool-call argument parsing", () => {
         _testDb = createTestDb(new Database(":memory:"));
     });
 
-    it("does not throw on malformed tool-call JSON; returns empty arguments instead", async () => {
+    it("does not throw on malformed tool-call JSON; marks that call as unreadable", async () => {
         const registry = makeRegistry(["solo"]);
         const gateway = new Gateway(registry as any, undefined, FAST);
         patchCompletionsFn(gateway, async () => ({
@@ -453,7 +453,7 @@ describe("Gateway — tool-call argument parsing", () => {
         ]);
 
         expect(result.message.toolCalls).toHaveLength(2);
-        expect(result.message.toolCalls?.[0]).toEqual({ id: "c1", name: "read_file", arguments: {} });
+        expect(result.message.toolCalls?.[0]).toEqual({ id: "c1", name: "read_file", arguments: {}, argumentsError: expect.stringContaining("JSON") });
         expect(result.message.toolCalls?.[1]).toEqual({ id: "c2", name: "grep", arguments: { pattern: "x" } });
     });
 });
