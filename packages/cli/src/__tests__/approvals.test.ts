@@ -37,7 +37,7 @@ describe("approval prompts in the chat", () => {
         await chat.hides("[y] approve");
         finish(turns[0]!, "I could not write it.");
         await chat.shows("I could not write it.");
-        expect(chat.screen()).toContain("write_file was denied: no answer within 60 seconds");
+        expect(chat.screen()).toContain("write_file was not run: no answer within 60 seconds");
 
         await chat.say("never mind");
         await chat.shows("Second answer.");

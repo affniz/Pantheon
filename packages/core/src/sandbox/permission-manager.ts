@@ -15,8 +15,20 @@ export function isPermissionDecision(value: unknown): value is PermissionDecisio
 }
 
 /**
+ * Thrown by a PermissionCallback when nobody answered in time. An error rather than another
+ * decision, so that code which overlooks it stops instead of taking it for a yes.
+ */
+export class PermissionUnansweredError extends Error {
+    constructor(readonly afterSeconds: number) {
+        super(`Nobody answered the approval request within ${afterSeconds} seconds.`);
+        this.name = "PermissionUnansweredError";
+    }
+}
+
+/**
  * Callback that prompts the user for a permission decision.
  * The UI layer (CLI/Ink) provides this implementation.
+ * @throws PermissionUnansweredError when it gives up waiting for an answer
  */
 export type PermissionCallback = (
     toolName: string,
@@ -53,6 +65,7 @@ export class PermissionManager {
      * - Safe tools: check alwaysAllowed set first, prompt if not found
      *
      * @returns true if the tool call is approved, false if denied
+     * @throws PermissionUnansweredError if nobody answered
      */
     async check(
         toolName: string,

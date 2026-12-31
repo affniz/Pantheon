@@ -5,6 +5,7 @@ import {
     Gateway,
     Sandbox,
     PermissionManager,
+    PermissionUnansweredError,
     isPermissionDecision,
     ToolRegistry,
     registerBuiltinTools,
@@ -40,7 +41,7 @@ export const chatRouter = new Hono();
 
 /**
  * Pending tool permission requests, keyed by toolCallId.
- * Each entry holds the resolver and a timeout handle that auto-denies after
+ * Each entry holds the resolver and a timeout handle that gives up after
  * PERMISSION_TIMEOUT_MS if the client stays connected but never responds.
  */
 const PERMISSION_TIMEOUT_MS = 60_000;
@@ -75,7 +76,7 @@ function grantsFor(sessionId: string, userId: string | undefined): Set<string> {
  *   text     → { content: string }
  *   tool_call → { id, name, arguments, safety }
  *   tool_permission_required → { toolCallId, toolName, safety }
- *   tool_permission_expired → { toolCallId, toolName, afterSeconds } (nobody answered: denied)
+ *   tool_permission_expired → { toolCallId, toolName, afterSeconds } (nobody answered: not run)
  *   tool_result → { toolCallId, content, isError }
  *   done     → { sessionId, iterations }
  *   error    → { message }
@@ -430,7 +431,7 @@ chatRouter.post("/", async (c) => {
 
                 const permissionManager = new PermissionManager(
                     (toolName, args, safety) => {
-                        return new Promise<PermissionDecision>((resolve) => {
+                        return new Promise<PermissionDecision>((resolve, reject) => {
                             const toolCallId = `perm_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
                             // Nobody is left to answer once the client has gone
@@ -445,9 +446,10 @@ chatRouter.post("/", async (c) => {
                                 if (pendingPermissions.has(toolCallId)) {
                                     pendingPermissions.delete(toolCallId);
                                     process.stderr.write(
-                                        `[chat] permission for "${toolName}" timed out after ${PERMISSION_TIMEOUT_MS / 1000}s — auto-denying\n`
+                                        `[chat] permission for "${toolName}" timed out after ${PERMISSION_TIMEOUT_MS / 1000}s — not running it\n`
                                     );
-                                    resolve("deny");
+                                    turn.signal.removeEventListener("abort", giveUp);
+                                    reject(new PermissionUnansweredError(PERMISSION_TIMEOUT_MS / 1000));
                                     // So that the client can take its prompt down
                                     sendEvent("tool_permission_expired", { toolCallId, toolName, afterSeconds: PERMISSION_TIMEOUT_MS / 1000 }).catch(() => {});
                                 }

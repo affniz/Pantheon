@@ -8,7 +8,7 @@ import type {
 import type { Gateway } from "../gateway/gateway.js";
 import type { ToolRegistry } from "../tools/tool-registry.js";
 import type { Sandbox } from "../sandbox/sandbox.js";
-import type { PermissionManager } from "../sandbox/permission-manager.js";
+import { PermissionUnansweredError, type PermissionManager } from "../sandbox/permission-manager.js";
 import { createHash } from "node:crypto";
 import { permanentFailure } from "../gateway/errors.js";
 import { Tracer } from "../tracing/tracer.js";
@@ -460,20 +460,27 @@ export class AgentRuntime {
                     this.config.onToolCall?.(toolCall, safety);
 
                     // Check permissions
-                    const permitted = !signal?.aborted && await this.config.permissionManager.check(
-                        toolCall.name,
-                        toolCall.arguments,
-                        safety
-                    ) && !signal?.aborted;
+                    let permitted = false;
+                    let refusal = "Tool call denied by user. Please try a different approach or ask the user for guidance.";
+                    try {
+                        permitted = !signal?.aborted && await this.config.permissionManager.check(
+                            toolCall.name,
+                            toolCall.arguments,
+                            safety
+                        ) && !signal?.aborted;
+                    } catch (err) {
+                        if (!(err instanceof PermissionUnansweredError)) throw err;
+                        refusal =
+                            `Not run: ${err.message} The user has not refused it; they may be away. Do not repeat the call or work around it now. ` +
+                            "Finish what you can without it, then say what still needs their approval.";
+                    }
 
                     if (!permitted) {
-                        // User denied — tell the LLM
+                        // Denied or unanswered — tell the LLM
                         const result: ToolResult = {
                             toolCallId: toolCall.id,
                             name: toolCall.name,
-                            content: signal?.aborted
-                                ? NOT_RUN
-                                : "Tool call denied by user. Please try a different approach or ask the user for guidance.",
+                            content: signal?.aborted ? NOT_RUN : refusal,
                             isError: true,
                         };
                         allToolResults.push(result);
