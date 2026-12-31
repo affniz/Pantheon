@@ -159,7 +159,7 @@ plugin-directory/
 export TAVILY_API_KEY=tvly-xxxx
 pantheon plugins install ./plugins/web-search
 
-# Install the GitHub plugin (requires GITHUB_TOKEN)
+# Install the GitHub plugin (requires GITHUB_TOKEN and Docker)
 export GITHUB_TOKEN=ghp_xxxx
 pantheon plugins install ./plugins/github
 
@@ -170,9 +170,9 @@ pantheon plugins info @pantheon-plugins/github
 pantheon plugins remove @pantheon-plugins/web-search
 ```
 
-Once installed, plugin tools are automatically available to all agents during `pantheon chat`, named after the plugin (`github_create_issue`). A plugin's MCP server is started on first use and kept running until the Pantheon server stops. It gets the variables its manifest lists, and none of Pantheon's other API keys or secrets. If a plugin does not connect, `pantheon plugins list` says why. Plugin tool calls are flagged with `🔌 plugin-name` in the TUI.
+Once installed, plugin tools are automatically available to all agents during `pantheon chat`, named after the plugin (`github_issue_write`). A plugin's MCP server is started on first use and kept running until the Pantheon server stops. It gets the variables its manifest lists, and none of Pantheon's other API keys or secrets. If a plugin does not connect, `pantheon plugins list` says why. Plugin tool calls are flagged with `🔌 plugin-name` in the TUI.
 
-Bundled example plugins: **GitHub** (`@modelcontextprotocol/server-github`), **Web Search** (Tavily + Brave Search), **Jira** ([`mcp-atlassian`](https://github.com/sooperset/mcp-atlassian), run with `uvx`).
+Bundled example plugins: **GitHub** ([`github-mcp-server`](https://github.com/github/github-mcp-server), run with Docker), **Web Search** (Tavily + Brave Search), **Jira** ([`mcp-atlassian`](https://github.com/sooperset/mcp-atlassian), run with `uvx`).
 
 ---
 
