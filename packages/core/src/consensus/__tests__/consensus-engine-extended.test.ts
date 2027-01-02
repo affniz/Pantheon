@@ -129,14 +129,13 @@ describe("ConsensusEngine (extended)", () => {
         expect(synthCalls).toHaveLength(0);
     });
 
-    it("returns error message when ALL models fail", async () => {
+    it("does not ask the synthesis model when ALL models fail", async () => {
         const gateway = makeMockGateway({
             "model-a": new Error("fail A"),
             "model-b": new Error("fail B"),
         });
         const engine = new ConsensusEngine(gateway as any, BASE_CONFIG);
-        const result = await engine.run(MESSAGES);
-        expect(result.synthesizedContent).toBeTruthy();
+        await expect(engine.run(MESSAGES)).rejects.toThrow("fail A");
         // synthesis model should NOT be called
         const synthCalls = gateway.complete.mock.calls.filter(([, id]) => id === "model-synth");
         expect(synthCalls).toHaveLength(0);

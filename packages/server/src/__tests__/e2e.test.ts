@@ -635,6 +635,18 @@ describe("end-to-end: save: false", () => {
     });
 });
 
+describe("end-to-end: consensus", () => {
+    it("when no model answers, that is an error and not an answer", async () => {
+        respond = () => ({ status: 400 });
+        const events = await chat({ prompt: "compare tabs and spaces", workingDir: project, consensus: true });
+        expect(events.at(-1)).toMatchObject({ event: "error", data: { sessionId: expect.any(String) } });
+        expect(events.filter((e) => e.event === "consensus_model_done").every((e) => e.data["error"])).toBe(true);
+        expect(events.some((e) => e.event === "text" || e.event === "done")).toBe(false);
+        const stored = await new core.SessionManager().getMessages(String(events.at(-1)!.data["sessionId"]));
+        expect(stored.map((m) => m.role)).toEqual(["user"]);
+    }, 20_000);
+});
+
 describe("end-to-end: orchestration", () => {
     function orchestrationScript(opts: { plan: Array<Record<string, unknown>>; specialist: Reply[]; review: string }) {
         const queue = [...opts.specialist];

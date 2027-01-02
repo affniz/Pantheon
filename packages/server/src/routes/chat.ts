@@ -23,6 +23,7 @@ import {
     DEFAULT_PLUGINS_DIR,
     buildRepoMap,
     ConsensusEngine,
+    ConsensusFailedError,
     ABRouter,
     ABStore,
     QualityJudge,
@@ -37,7 +38,7 @@ import { getAuthConfig } from "../auth/config.js";
 import { resolveWorkingDir } from "../workspace.js";
 import { semanticMemory, logMemoryError } from "../semantic.js";
 import { isUnsaved, unsavedChats } from "../unsaved-chats.js";
-import type { ChatMessage, OrchestrationEvent, RoutingDecision, ToolCall, ToolResult } from "@pantheon/shared";
+import type { ChatMessage, ConsensusResponse, OrchestrationEvent, RoutingDecision, ToolCall, ToolResult } from "@pantheon/shared";
 
 export const chatRouter = new Hono();
 
@@ -312,16 +313,24 @@ chatRouter.post("/", async (c) => {
                     const conversation = messages.filter(
                         (m) => (m.role === "user" || m.role === "assistant") && m.content.trim() !== "",
                     );
-                    const result = await engine.run(conversation, effectiveSessionId);
-
                     // Emit per-model done events
-                    for (const r of result.responses) {
-                        await sendEvent("consensus_model_done", {
-                            modelId: r.modelId,
-                            latencyMs: r.latencyMs,
-                            ...(r.error ? { error: r.error } : {}),
-                        });
-                    }
+                    const reportModels = async (responses: ConsensusResponse[]) => {
+                        for (const r of responses) {
+                            await sendEvent("consensus_model_done", {
+                                modelId: r.modelId,
+                                latencyMs: r.latencyMs,
+                                ...(r.error ? { error: describeModelError(new Error(r.error)).message } : {}),
+                            });
+                        }
+                    };
+                    const result = await engine.run(conversation, effectiveSessionId).catch(async (err: unknown) => {
+                        if (err instanceof ConsensusFailedError && !turn.signal.aborted) await reportModels(err.responses);
+                        throw err;
+                    });
+                    // With one answer in, the engine is content, but the others may be missing
+                    // only because the client left
+                    turn.signal.throwIfAborted();
+                    await reportModels(result.responses);
 
                     await sendEvent("consensus_done", result);
                     await sendEvent("text", { content: result.synthesizedContent });

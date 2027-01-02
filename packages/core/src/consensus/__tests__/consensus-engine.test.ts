@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import Database from "better-sqlite3";
 import { createTestDb } from "../../db/client.js";
-import { ConsensusEngine } from "../../consensus/consensus-engine.js";
+import { ConsensusEngine, ConsensusFailedError } from "../../consensus/consensus-engine.js";
 import type { ConsensusConfig, ChatMessage } from "@pantheon/shared";
 
 // ── DB mock ───────────────────────────────────────────────────────────────────
@@ -146,6 +146,17 @@ describe("ConsensusEngine", () => {
         expect(mockGateway.complete).toHaveBeenCalledTimes(2);
         expect(result.synthesizedContent).toBe("Solo response");
         expect(result.synthesisLatencyMs).toBe(0);
+    });
+
+    it("fails with the first model's error when no model answers, and records nothing", async () => {
+        const cause = new Error("402 no credit");
+        const gateway = { complete: vi.fn().mockRejectedValueOnce(cause).mockRejectedValue(new Error("503 down")) };
+        const store = { save: vi.fn() };
+        const engine = new ConsensusEngine(gateway as never, { models: ["a", "b"], synthesisModelId: "a" }, store as never);
+        const error = await engine.run([{ role: "user", content: "hi" }]).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ConsensusFailedError);
+        expect(error).toMatchObject({ message: "402 no credit", cause, responses: [{ modelId: "a", error: "402 no credit" }, { modelId: "b", error: "503 down" }] });
+        expect(store.save).not.toHaveBeenCalled();
     });
 
     it("result includes a runId", async () => {
