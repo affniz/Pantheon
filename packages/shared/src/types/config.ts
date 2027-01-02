@@ -245,8 +245,4 @@ export interface ExecutionConfig {
 export interface PluginsConfig {
     /** Directory where plugins are installed. Default: ~/.pantheon/plugins */
     directory: string;
-    /** Whether to auto-start MCP servers on boot. Default: false */
-    autoStart: boolean;
-    /** Keepalive timeout for MCP servers in ms. Default: 300000 (5 min) */
-    keepaliveTimeout: number;
 }

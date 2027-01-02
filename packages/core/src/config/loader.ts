@@ -38,8 +38,6 @@ const DEFAULTS: PantheonConfig = {
     } satisfies import("@pantheon/shared").SandboxConfig,
     plugins: {
         directory: path.join(os.homedir(), ".pantheon", "plugins"),
-        autoStart: false,
-        keepaliveTimeout: 300_000,
     } satisfies import("@pantheon/shared").PluginsConfig,
 };
 
@@ -181,8 +179,6 @@ function loadUserConfig(): PantheonConfig {
         },
         plugins: {
             directory: parsed.plugins?.directory ?? path.join(os.homedir(), ".pantheon", "plugins"),
-            autoStart: parsed.plugins?.autoStart ?? false,
-            keepaliveTimeout: parsed.plugins?.keepaliveTimeout ?? 300_000,
         },
     };
 }
