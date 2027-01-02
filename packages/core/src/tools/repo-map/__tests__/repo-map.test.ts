@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { buildRepoMap } from "../repo-map.js";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -58,6 +59,47 @@ describe("buildRepoMap", () => {
         try { await buildRepoMap(tmpDir); }
         catch { threw = true; }
         expect(threw).toBe(false);
+    });
+
+    it("includes .mts, .mjs, .cts and .cjs files, and no type declarations", async () => {
+        for (const ext of ["mts", "mjs", "cts", "cjs", "d.mts", "d.ts"]) {
+            fs.writeFileSync(path.join(tmpDir, `f.${ext}`), `export const from_${ext.replace(".", "_")} = 1;\n`);
+        }
+        const map = await buildRepoMap(tmpDir);
+        for (const ext of ["mts", "mjs", "cts", "cjs"]) expect(map).toContain(`const from_${ext}`);
+        expect(map).not.toContain("from_d_");
+    });
+
+    it("leaves out what git ignores, and keeps new files and ones with unusual names", async () => {
+        execFileSync("git", ["init", "-q"], { cwd: tmpDir });
+        fs.writeFileSync(path.join(tmpDir, ".gitignore"), "build/\n*.gen.ts\n");
+        fs.mkdirSync(path.join(tmpDir, "build"));
+        const files = { "build/out.js": "built", "api.gen.ts": "generated", "new.ts": "fresh", "größe.ts": "sized", "gone.ts": "deleted" };
+        for (const [file, name] of Object.entries(files)) fs.writeFileSync(path.join(tmpDir, file), `export const ${name} = 1;\n`);
+        execFileSync("git", ["add", "gone.ts"], { cwd: tmpDir });
+        fs.rmSync(path.join(tmpDir, "gone.ts"));
+        const map = await buildRepoMap(tmpDir);
+        expect(map).toContain("const fresh");
+        expect(map).toContain("const sized");
+        expect(map).not.toMatch(/built|generated|deleted/);
+    });
+
+    it("lets other work run while it parses, and parses only once for several requests", async () => {
+        const code = Array.from({ length: 60 }, (_, i) => `export function f${i}(a: number, b: { c: string }): string { return b.c + a; }`).join("\n");
+        for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(tmpDir, `file${i}.ts`), code);
+        let longest = 0;
+        let last = performance.now();
+        const timer = setInterval(() => {
+            longest = Math.max(longest, performance.now() - last);
+            last = performance.now();
+        }, 1);
+        const started = performance.now();
+        const maps = await Promise.all([buildRepoMap(tmpDir), buildRepoMap(tmpDir)]);
+        const total = performance.now() - started;
+        clearInterval(timer);
+        expect(maps[0]).toBe(maps[1]);
+        // Generous, as tests run in parallel: what matters is that it is not one long block
+        expect(longest).toBeLessThan(total / 2);
     });
 
     it("excludes dist directory", async () => {
