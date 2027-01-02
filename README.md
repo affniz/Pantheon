@@ -18,7 +18,7 @@ It is self-hosted, local-first, and fully owned by you.
 
 ### Intelligent Routing
 
-Every prompt is classified by complexity before a model is chosen. A one-shot call to `llama-smart` (`max_tokens: 5`, `temperature: 0`) assigns one of four tiers:
+Every prompt is classified by complexity before a model is chosen. A single short call to the `general` tier's model (`llama-smart`) assigns one of four tiers:
 
 | Tier | Route | Use case |
 |:-----|:------|:---------|
@@ -359,7 +359,7 @@ The bundled tasks are a starting point — the valuable ones are the tasks you a
 pantheon doctor
 ```
 
-Runs 8 checks: Node.js version, pnpm version, Docker daemon, database (connects, applies migrations, reports backend and schema version), LiteLLM gateway reachability (with latency), GROQ_API_KEY (live ping), DEEPSEEK_API_KEY (live ping, optional), fallback providers. Shows ✓ / ⚠ / ✗ with actionable hints. Exits non-zero on critical failures.
+Checks the Node.js and pnpm versions, ripgrep (needed for code search), the Docker daemon, the database (connects, applies migrations, reports backend and schema version), LiteLLM gateway reachability (with latency), GROQ_API_KEY (live ping), DEEPSEEK_API_KEY (live ping, optional), fallback providers. Shows ✓ / ⚠ / ✗ with actionable hints. Exits non-zero on critical failures.
 
 ---
 
@@ -472,17 +472,18 @@ The answer is streamed as it is written — in agent mode too, including the sho
 When the agent calls tools, you'll see inline prompts:
 
 ```
-  🔧 readFile({ path: "src/index.ts" })
-  First use of readFile — [a] allow once  [A] always allow  [n] deny
-  ↳ ✓ Done · 42 lines
+  🔧 read_file(path: "src/index.ts") safe
+    ↳ ✓ Done · 42 lines
 
-  🔧 shell({ command: "ls -la" })
-  ⚠ Destructive operation — [y] approve  [n] deny
-  ↳ ✓ Done · 12 lines
+  🔧 shell(command: "npm test") ⚠ destructive
+    ⚠ Destructive operation — shell
+      command: npm test
+     [y] approve  [n] deny
 
-  🔧 search 🔌 web-search({ query: "TypeScript MCP libraries" })
-  First use of search — [a] allow once  [A] always allow  [n] deny
-  ↳ ✓ Done · 5 results
+  🔧 web-search_search(query: "TypeScript MCP libraries") safe
+    First use of web-search_search
+      query: TypeScript MCP libraries
+     [a] allow once  [A] always allow, whatever the arguments  [n] deny
 ```
 
 ---
@@ -519,11 +520,11 @@ cp .env.example .env              # this file is used wherever you run pantheon
 # Edit .env and set GROQ_API_KEY (required)
 # Set DEEPSEEK_API_KEY to enable orchestration (optional)
 
-# 6. Check your installation
-pantheon doctor
+# 6. Start the model gateway
+docker compose up -d litellm
 
-# 7. Start the model gateway
-docker compose up -d
+# 7. Check your installation
+pantheon doctor
 
 # 8. Start chatting
 pantheon chat
@@ -640,10 +641,8 @@ Pantheon persists through Drizzle ORM to **SQLite** (default, `~/.pantheon/panth
 | `agent_nodes` | One row per agent (orchestrator/planner/coder/debugger/executor/reviewer) with status, result, timing |
 | `task_plans` | Task decomposition plan per orchestrated session |
 | `sub_tasks` | Individual sub-tasks within a plan, with dependency graph, taskRole, and execution results |
-| `installed_plugins` | Tracks installed plugins — name, version, source, enabled flag, install timestamp |
 | `consensus_runs` | Per-request consensus fan-out results with synthesized content, per-model responses, and async quality score |
 | `ab_runs` | Per-request A/B experiment records — arm, model, latency, token counts, and async quality score |
-
 | `users` | People who may use the instance — e-mail, sign-in provider, role (`owner` / `member`) |
 | `api_tokens` | API tokens (SHA-256 hash only), with last-used, expiry and revocation times |
 | `memory_chunks` | Semantic memory — embedded passages of past messages |
@@ -658,8 +657,8 @@ Pantheon uses **role-based model assignment** — models are matched to roles, n
 | ID | Model | Tier | Role |
 |:---|:------|:-----|:-----|
 | `llama-smart` | GPT-OSS 120B (Groq; the alias predates the switch from Llama 3.3, which Groq retired) | `general` | Routing classifier, general Q&A |
-| `deepseek-v4-flash` | DeepSeek Chat V4 (0324) | `simple` / `standard` | Simple & moderate coding tasks |
-| `deepseek-v4-pro` | DeepSeek Reasoner V4 (0324) | `complex` | Complex coding + all orchestration agents |
+| `deepseek-v4-flash` | DeepSeek V4 Flash | `simple` / `standard` | Simple & moderate coding tasks |
+| `deepseek-v4-pro` | DeepSeek V4 Pro, with thinking at high effort | `complex` | Complex coding + all orchestration agents |
 
 All models are accessed through the LiteLLM gateway (Docker on `:4000`). Optional fallback models (`claude-fallback`, `gpt-fallback`) activate automatically on primary provider errors if `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` are set — for both `complete()` and streaming calls.
 
