@@ -480,6 +480,19 @@ describe("end-to-end: single agent", () => {
         expect(textOf(events)).toBe("Here is the refactor.");
     });
 
+    it("a new session hears of the last one in the same project, not of one in another", async () => {
+        const other = fs.realpathSync(fs.mkdtempSync(path.join(tmpHome, "other-")));
+        const systemFor = async (prompt: string, workingDir: string) => {
+            script("simple", [{ content: "ok" }]);
+            requests.length = 0;
+            await chat({ prompt, workingDir, orchestrate: false });
+            return systemOf(requests.find((r) => r.tools)!);
+        };
+        await systemFor("rename the walrus in src/a.ts", project);
+        expect(await systemFor("list files in src/", other)).not.toContain("walrus");
+        expect(await systemFor("list files in src/", project)).toContain("walrus");
+    });
+
     it("a failing model produces an error event, not a hung or empty stream", async () => {
         respond = () => ({ status: 400 });
         const events = await chat({ prompt: "refactor the config loader", workingDir: project, model: "deepseek-v4-flash" });
