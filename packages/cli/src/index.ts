@@ -107,10 +107,10 @@ program
     .option("--no-tools", "Disable tool use (pure chat mode)")
     .option("-r, --resume [sessionId]", "Resume a previous session")
     .option("--no-save", "Do not save this session")
-    .option(
-        "--budget <level>",
-        "Cost/latency budget: low (no orchestration), medium (default, up to 3 sub-tasks), high (up to 6 sub-tasks)",
-        "medium"
+    .addOption(
+        program.createOption("--budget <level>", "Cost/latency budget: low (no orchestration), medium (up to 3 sub-tasks), high (up to 6 sub-tasks)")
+            .choices(["low", "medium", "high"])
+            .default("medium")
     )
     .addOption(
         program.createOption("--orchestrate [when]", "Always split the work over several agents, or never: --orchestrate false (default: only for complex prompts)")

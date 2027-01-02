@@ -460,6 +460,16 @@ const LOGO_LINES: readonly [string, string][] = [
     [" ╚═╝     ╚═╝  ╚═╝╚═╝  ╚═══╝   ╚═╝   ╚═╝  ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═══╝", "#C68A1A"],
 ];
 
+/** What is wrong with `--model <wanted>`, or undefined. Exported for tests. */
+export async function unknownModel(client: Pick<PantheonApiClient, "listModels">, wanted: string): Promise<string | undefined> {
+    try {
+        const ids = (await client.listModels()).models.map((m) => m.id);
+        return ids.includes(wanted) ? undefined : `There is no model "${wanted}". Configured: ${ids.join(", ")}.`;
+    } catch (err) {
+        return `Could not check the model: ${err instanceof Error ? err.message : String(err)}`;
+    }
+}
+
 export async function chatCommand(
     modelId?: string,
     noTools?: boolean,
@@ -488,6 +498,15 @@ export async function chatCommand(
         console.error(chalk.red(`\n  ✗ Cannot start Pantheon server: ${err instanceof Error ? err.message : String(err)}`));
         console.error(chalk.hex("#6B7280")("  Run `pnpm turbo build` to build the server, then try again.\n"));
         process.exit(1);
+    }
+
+    if (modelId) {
+        // The chat itself would fall back to automatic routing, and say so only in its status bar
+        const problem = await unknownModel(new PantheonApiClient(getServerUrl()), modelId);
+        if (problem) {
+            console.error(chalk.red(`\n  ✗ ${problem}\n`));
+            process.exit(1);
+        }
     }
 
     console.log("");
