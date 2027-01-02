@@ -201,6 +201,14 @@ export class Gateway {
         return this.signal ? [{ signal: this.signal }] : [];
     }
 
+    /**
+     * For requests that `_completeSingleModel` retries: the SDK's own retries would come on
+     * top of each attempt, and make nine requests of three.
+     */
+    private singleRequest(): { maxRetries: 0; signal?: AbortSignal } {
+        return { maxRetries: 0, ...(this.signal ? { signal: this.signal } : {}) };
+    }
+
     /** Provider-specific request parameters configured for the model (`models[].extraParams`). */
     private extraParams(modelId: string): Record<string, unknown> {
         return this.registry.get(modelId)?.extraParams ?? {};
@@ -231,7 +239,7 @@ export class Gateway {
     ): Promise<CompletionResponse> {
         if (!onToken) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            return (await client.chat.completions.create(params as any, ...this.requestOptions())) as unknown as CompletionResponse;
+            return (await client.chat.completions.create(params as any, this.singleRequest())) as unknown as CompletionResponse;
         }
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -239,7 +247,7 @@ export class Gateway {
             ...params,
             stream: true,
             stream_options: { include_usage: true },
-        }, ...this.requestOptions())) as AsyncIterable<{
+        }, this.singleRequest())) as AsyncIterable<{
             choices: Array<{
                 delta?: {
                     content?: string | null;
@@ -549,6 +557,8 @@ export class Gateway {
                         // No credit, a bad key, a request over the size limit: the same request
                         // fails the same way, and each retry also re-runs LiteLLM's fallbacks.
                         if (permanentFailure(err)) throw err;
+                        // It had ten minutes; another model is a better bet than ten more
+                        if (err instanceof OpenAI.APIConnectionTimeoutError) throw err;
                         lastError = err;
                         const msg = err instanceof Error ? err.message : String(err);
                         process.stderr.write(`[gateway] attempt ${attempt} failed: ${msg}\n`);
