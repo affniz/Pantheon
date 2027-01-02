@@ -71,7 +71,11 @@ const PYTHON_BLOCKED = [
     /\.\.\/.*\.py/,      // block path traversal to .py files
 ];
 /** Options that replace the shell, or inject options into the node process, package scripts run in. */
-const PACKAGE_MANAGER_BLOCKED = [/--script-shell/, /--node-options/];
+const PACKAGE_MANAGER_BLOCKED = [
+    /--scri?p?t?(?=[-=\s]|$)/, /--node-o/, // --script-shell, --node-options: npm also takes their beginnings
+    /^audit\b.*\s(--)?fix\b/,             // installs other versions
+    /^version\s+(?!--json\b)\S/,          // changes package.json, commits and tags
+];
 
 /**
  * Default shell command allowlist.
@@ -175,13 +179,18 @@ export const DEFAULT_SHELL_ALLOWLIST: ShellAllowlistEntry[] = [
             // aliases are all ways to make a later git command run a program.
             /^config\s+(?!(--get|--get-all|--get-regexp|--list|-l)\b)/,
             /^config\s*$/,
-            /--open-files-in-pager|(^|\s)-O\S*/,   // git grep: runs a program
-            /--output\b/,                           // writes a file
-            /--ext-diff|--textconv/,                // run configured external programs
+            // git takes any unambiguous beginning of a long option
+            /(^|\s)--op|(^|\s)-O\S*/,              // --open-files-in-pager: runs a program
+            /^grep\b.*\s-[acEFGhHiIlLnopPqrvwWz]*O/, // … as the last of several short options
+            /(^|\s)--ou/,                           // --output: writes a file
+            /(^|\s)--ext(-|\s|$)|(^|\s)--textc/,    // run configured external programs
+            /^format-patch\b(?!.*\s--stdout\b)/,   // writes a file per commit
             /^stash(\s+(?!list\b|show\b)|\s*$)/,   // only inspect stashes
-            /^branch\b.*(\s-[dDmMcCf]\b|--delete|--move|--copy|--force)/,
+            /^branch\b.*\s(-[a-zA-Z]*[dDmMcCfut]|--(?:d|mo|cop|cr|forc|e|se|u|t))/,
+            // A name creates a branch, unless an option makes it a filter
+            /^branch\b(?!.*\s(?:-l|--list|--contains|--no-contains|--merged|--no-merged|--points-at)\b).*\s[^-\s]/,
             /^tag\s+(?!(-l|--list|-n\d*|--contains|--points-at)\b)/,
-            /^remote\s+(add|remove|rm|rename|set-url|set-head|set-branches|prune|update)\b/,
+            /^remote\b(?:\s+-\S+)*\s+(?!(?:show|get-url)\b)[^-\s]/,
         ],
     },
 
