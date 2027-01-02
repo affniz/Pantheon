@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { PermissionDecision } from "@pantheon/core";
 import { theme } from "./theme.js";
+import { argsForApproval, visible } from "./format-args.js";
 
 interface ToolPermissionProps {
     toolName: string;
@@ -11,7 +12,8 @@ interface ToolPermissionProps {
 }
 
 /**
- * Two-tier permission prompt for tool calls.
+ * Two-tier permission prompt for tool calls. Shows everything the answer applies to:
+ * every argument, and a command from start to end.
  *
  * Safe tools: [a] allow once  [A] always allow  [n] deny
  * Destructive tools: [y] approve  [n] deny
@@ -54,7 +56,6 @@ export function ToolPermission({
 
     // Reads only ask like this for files that usually hold credentials
     const isRead = toolName === "read_file" || toolName === "grep";
-    const argsPreview = isRead && typeof args["path"] === "string" ? args["path"] : formatArgsShort(args);
 
     if (safety === "destructive") {
         return (
@@ -62,11 +63,9 @@ export function ToolPermission({
                 <Text>
                     <Text color={theme.colors.warning}>⚠ {isRead ? "May contain secrets, which the model provider would see" : "Destructive operation"}</Text>
                     <Text color={theme.colors.textDim}>{" — "}</Text>
-                    <Text color={theme.colors.text}>{toolName}</Text>
-                    <Text color={theme.colors.textDim}>
-                        {argsPreview ? `: ${argsPreview}` : ""}
-                    </Text>
+                    <Text color={theme.colors.text} bold>{visible(toolName)}</Text>
                 </Text>
+                <Args args={args} />
                 <Text>
                     <Text color={theme.colors.success}> [y]</Text>
                     <Text color={theme.colors.textDim}> approve  </Text>
@@ -82,13 +81,14 @@ export function ToolPermission({
         <Box flexDirection="column" marginLeft={4}>
             <Text>
                 <Text color={theme.colors.accent}>First use of </Text>
-                <Text color={theme.colors.text} bold>{toolName}</Text>
+                <Text color={theme.colors.text} bold>{visible(toolName)}</Text>
             </Text>
+            <Args args={args} />
             <Text>
                 <Text color={theme.colors.success}> [a]</Text>
                 <Text color={theme.colors.textDim}> allow once  </Text>
                 <Text color={theme.colors.primary}>[A]</Text>
-                <Text color={theme.colors.textDim}> always allow  </Text>
+                <Text color={theme.colors.textDim}> always allow, whatever the arguments  </Text>
                 <Text color={theme.colors.error}>[n]</Text>
                 <Text color={theme.colors.textDim}> deny</Text>
             </Text>
@@ -96,17 +96,15 @@ export function ToolPermission({
     );
 }
 
-function formatArgsShort(args: Record<string, unknown>): string {
-    const entries = Object.entries(args);
-    if (entries.length === 0) return "";
-
-    // Show just the first meaningful arg value
-    const first = entries[0];
-    if (!first) return "";
-
-    const [key, value] = first;
-    if (typeof value === "string") {
-        return value.length > 50 ? value.slice(0, 50) + "…" : value;
-    }
-    return `${key}: ${JSON.stringify(value)}`;
+function Args({ args }: { args: Record<string, unknown> }) {
+    return (
+        <Box flexDirection="column" marginLeft={2}>
+            {argsForApproval(args).map(({ name, value }) => (
+                <Text key={name}>
+                    <Text color={theme.colors.textDim}>{name}:{value.includes("\n") ? "\n" : " "}</Text>
+                    <Text color={theme.colors.text}>{value}</Text>
+                </Text>
+            ))}
+        </Box>
+    );
 }
