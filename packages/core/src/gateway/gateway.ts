@@ -5,7 +5,7 @@ import type { OpenAITool } from "../tools/tool-registry.js";
 import { Classifier } from "../router/classifier.js";
 import { CostTracker } from "../cost/tracker.js";
 import { Tracer } from "../tracing/tracer.js";
-import { mayWorkWithoutTools, permanentFailure } from "./errors.js";
+import { mayWorkWithoutTools, permanentFailure, retryAfterMs } from "./errors.js";
 
 /** Fallback models tried, in order, after the complex-tier model when no chain is configured. */
 const DEFAULT_FALLBACK_MODELS = ["claude-fallback", "gpt-fallback"] as const;
@@ -62,6 +62,11 @@ export interface GatewayOptions {
 
 /** Number of attempts made against a single model before giving up on it. */
 const MAX_ATTEMPTS = 3;
+
+/** Longest wait a provider may ask for before a retry. Beyond it, fail over or tell the user. */
+const MAX_RETRY_WAIT_MS = 30_000;
+/** Added to the wait a provider asks for, so as not to be a moment too early. */
+const RETRY_WAIT_MARGIN_MS = 250;
 
 export class Gateway {
     private client: OpenAI;
@@ -176,6 +181,20 @@ export class Gateway {
         } catch (err) {
             return { args: {}, parseError: err instanceof Error ? err.message : String(err) };
         }
+    }
+
+    /** Wait, but no longer than someone is there to wait for it. */
+    private pause(ms: number): Promise<void> {
+        if (this.signal?.aborted) return Promise.resolve();
+        return new Promise((resolve) => {
+            const done = () => {
+                clearTimeout(timer);
+                this.signal?.removeEventListener("abort", done);
+                resolve();
+            };
+            const timer = setTimeout(done, ms);
+            this.signal?.addEventListener("abort", done, { once: true });
+        });
     }
 
     private requestOptions(): [] | [{ signal: AbortSignal }] {
@@ -533,9 +552,13 @@ export class Gateway {
                         lastError = err;
                         const msg = err instanceof Error ? err.message : String(err);
                         process.stderr.write(`[gateway] attempt ${attempt} failed: ${msg}\n`);
+                        // A rate limit that lifts in a few seconds is worth waiting for; asking
+                        // sooner only uses up the attempts.
+                        const wanted = retryAfterMs(err);
+                        if (wanted !== undefined && wanted > MAX_RETRY_WAIT_MS) break;
                         if (attempt < MAX_ATTEMPTS && this.retryBaseDelayMs > 0) {
-                            // Small linear backoff before retry
-                            await new Promise((r) => setTimeout(r, this.retryBaseDelayMs * attempt));
+                            const backoff = this.retryBaseDelayMs * attempt;
+                            await this.pause(wanted === undefined ? backoff : Math.max(backoff, wanted + RETRY_WAIT_MARGIN_MS));
                         }
                     }
                 }

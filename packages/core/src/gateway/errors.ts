@@ -42,9 +42,39 @@ function modelGroup(text: string): string | undefined {
 export type PermanentFailure = "no-credit" | "too-large" | "auth" | "unknown-model";
 
 const NO_CREDIT = /insufficient[_ ]balance|insufficient_quota|credit balance is too low|exceeded your current quota|payment required/i;
-const TOO_LARGE = /request too large|tokens per minute|\bTPM\b|context[_ ]length|maximum context|too many tokens/i;
+const TOO_LARGE = /request too large|context[_ ]length|maximum context|too many tokens/i;
 const AUTH = /authentication|invalid[_ ]api[_ ]key|incorrect api key|x-api-key header is required|api key not valid|\b401\b/i;
 const UNKNOWN_MODEL = /model_not_found|does not exist|supported API model names/i;
+
+/**
+ * Whether the request cannot fit, however long one waits. Both "too large" and "slow down"
+ * errors name the per-minute token limit; what tells them apart is whether this request
+ * alone exceeds it ("Limit 8000, Used 6500, Requested 2100" only has to wait).
+ */
+function isTooLarge(text: string): boolean {
+    const numbers = /\blimit:?\s+([\d,]+).{0,60}?\brequested:?\s+([\d,]+)/i.exec(text);
+    if (numbers) {
+        const [limit, requested] = [numbers[1]!, numbers[2]!].map((n) => Number(n.replace(/,/g, "")));
+        if (requested! > limit!) return true;
+    }
+    return TOO_LARGE.test(text);
+}
+
+/**
+ * How long the provider says to wait before asking again ("Please try again in 4.5s",
+ * "in 2m3.5s", "in 850ms"), in milliseconds. Undefined when it does not say.
+ */
+export function retryAfterMs(err: unknown): number | undefined {
+    const first = firstFailure(err instanceof Error ? err.message : String(err));
+    const wait = /try again in ((?:[\d.]+\s*(?:ms|h|m|s)\s*)+)/i.exec(first)?.[1];
+    if (!wait) return undefined;
+    const unit = { h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
+    let total = 0;
+    for (const [, amount, name] of wait.matchAll(/([\d.]+)\s*(ms|h|m|s)/gi)) {
+        total += Number.parseFloat(amount!) * unit[name!.toLowerCase() as keyof typeof unit];
+    }
+    return Number.isFinite(total) ? Math.ceil(total) : undefined;
+}
 
 /**
  * Whether retrying this exact request is pointless — no credit, a bad key, an
@@ -54,7 +84,7 @@ const UNKNOWN_MODEL = /model_not_found|does not exist|supported API model names/
 export function permanentFailure(err: unknown): PermanentFailure | undefined {
     const first = firstFailure(err instanceof Error ? err.message : String(err));
     if (NO_CREDIT.test(first)) return "no-credit";
-    if (TOO_LARGE.test(first)) return "too-large";
+    if (isTooLarge(first)) return "too-large";
     if (AUTH.test(first)) return "auth";
     if (UNKNOWN_MODEL.test(first)) return "unknown-model";
     return undefined;
@@ -81,6 +111,12 @@ export function mayWorkWithoutTools(err: unknown): boolean {
         TOOL_TROUBLE.test(firstFailure(err instanceof Error ? err.message : String(err)));
 }
 
+function waitHint(ms: number | undefined): string {
+    if (ms === undefined || ms <= 60_000) return "Wait a minute and try again.";
+    const minutes = Math.ceil(ms / 60_000);
+    return minutes < 120 ? `Try again in ${minutes} minutes.` : `Try again in about ${Math.ceil(minutes / 60)} hours.`;
+}
+
 export function describeModelError(err: unknown): DescribedError {
     const raw = err instanceof Error ? err.message : String(err);
     const first = firstFailure(raw);
@@ -98,7 +134,7 @@ export function describeModelError(err: unknown): DescribedError {
         };
     }
 
-    if (TOO_LARGE.test(first)) {
+    if (isTooLarge(first)) {
         return {
             message: `This request is larger than ${who} accepts${forModel}.`,
             hint: "Start a new session, or lower repoMap.maxTokens in ~/.pantheon/config.yml.",
@@ -112,10 +148,10 @@ export function describeModelError(err: unknown): DescribedError {
         };
     }
 
-    if (/rate[_ ]?limit|\b429\b|too many requests/i.test(first)) {
+    if (/rate[_ ]?limit|\b429\b|too many requests|tokens per (?:minute|day)/i.test(first)) {
         return {
             message: `${who} is rate-limiting requests${forModel}.`,
-            hint: "Wait a minute and try again.",
+            hint: waitHint(retryAfterMs(err)),
         };
     }
 
