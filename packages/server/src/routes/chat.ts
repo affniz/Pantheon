@@ -47,6 +47,12 @@ export const chatRouter = new Hono();
  * PERMISSION_TIMEOUT_MS if the client stays connected but never responds.
  */
 const PERMISSION_TIMEOUT_MS = 60_000;
+/**
+ * How often to send something while a turn has nothing to say, such as during a long
+ * command. Clients and proxies give up on a silent connection: Node's fetch after 5 minutes,
+ * nginx after one.
+ */
+const KEEP_ALIVE_MS = 20_000;
 const pendingPermissions = new Map<string, { resolve: (decision: PermissionDecision) => void; timer: NodeJS.Timeout }>();
 
 /**
@@ -174,6 +180,10 @@ chatRouter.post("/", async (c) => {
             }
             await stream.writeSSE({ event, data: JSON.stringify(data) });
         };
+
+        // A comment line, which clients skip
+        const keepAlive = setInterval(() => { stream.write(": still working\n\n").catch(() => {}); }, KEEP_ALIVE_MS);
+        keepAlive.unref();
 
         try {
             const registry = new ModelRegistry(projectDir);
@@ -651,6 +661,7 @@ chatRouter.post("/", async (c) => {
             const resumable = sessionId || done.length > 0 || permanentFailure(err) !== "too-large";
             await sendEvent("error", { message, ...(hint ? { hint } : {}), ...(liveSessionId && resumable ? { sessionId: liveSessionId } : {}) });
         } finally {
+            clearInterval(keepAlive);
             if (unsaved && liveSessionId) {
                 await new SessionManager().delete(liveSessionId).catch((e: unknown) => {
                     process.stderr.write(`[chat] could not remove the records of an unsaved turn: ${e instanceof Error ? e.message : String(e)}\n`);

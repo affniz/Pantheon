@@ -2,7 +2,7 @@
  * What happens to a turn when the client goes away — over a real socket, because
  * how a closed connection reaches the route is exactly what is being tested.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -95,6 +95,25 @@ async function until(condition: () => boolean | Promise<boolean>, timeoutMs = 50
 const stored = (id: string) => new core.SessionManager().getMessages(id);
 const stopped = (id: string) => until(async () => (await stored(id)).at(-1)?.content.startsWith("[This turn was stopped") ?? false);
 const agentRequests = () => requests.filter((r) => r.tools);
+
+describe("while a turn has nothing to say", () => {
+    it("sends something now and then, so that the connection is not given up", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+            respond = () => "hang";
+            let sse = "";
+            const id = await chatThenLeave({ prompt: "explain src/a.ts", orchestrate: false }, (soFar) => {
+                sse = soFar;
+                if (agentRequests().length === 1) vi.advanceTimersByTime(20_000);
+                return sse.includes(": still working\n\n");
+            });
+            await stopped(id);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});
 
 describe("when the client disconnects", () => {
     it("cancels the model request in flight and makes no further ones", async () => {
