@@ -66,6 +66,14 @@ function grantsFor(sessionId: string, userId: string | undefined): Set<string> {
     return grants;
 }
 
+/** Turns in progress, so that the server can end them when it is stopped. */
+const activeTurns = new Set<AbortController>();
+
+/** End every turn in progress. What each had done is stored, as when a client disconnects. */
+export function stopAllTurns(reason: string): void {
+    for (const turn of activeTurns) turn.abort(new Error(reason));
+}
+
 /**
  * POST /api/chat — Start an agentic chat turn over SSE.
  *
@@ -164,6 +172,7 @@ chatRouter.post("/", async (c) => {
         // The client closing the connection (Ctrl+C, a closed terminal) ends the turn.
         // Without this it ran to completion, spending tokens on an answer nobody sees.
         const turn = new AbortController();
+        activeTurns.add(turn);
         stream.onAbort(() => turn.abort(new Error("The client disconnected before the turn finished.")));
 
         const sendEvent = async (event: string, data: unknown) => {
@@ -630,10 +639,11 @@ chatRouter.post("/", async (c) => {
             }
         } catch (err) {
             if (turn.signal.aborted && liveSessionId) {
-                process.stderr.write(`[chat] stopped: client disconnected (session ${liveSessionId})\n`);
+                const reason = turn.signal.reason instanceof Error ? turn.signal.reason.message : "The turn was stopped.";
+                process.stderr.write(`[chat] stopped (session ${liveSessionId}): ${reason}\n`);
                 await saveUnfinishedTurn(liveSessionId, err instanceof TurnInterruptedError ? err.messages : [], "was stopped before it finished");
-                // Not for the client, which is gone, but for observers of the live feed
-                await sendEvent("error", { message: "Stopped: the client disconnected." });
+                // For observers of the live feed, and for the client if it is still there
+                await sendEvent("error", { message: reason, sessionId: liveSessionId });
                 return;
             }
             // The client gets one readable sentence and a hint; the full provider
@@ -660,6 +670,7 @@ chatRouter.post("/", async (c) => {
             if (semantic && liveSessionId && !unsaved) {
                 semantic.indexSession(liveSessionId).catch((e) => logMemoryError("indexing", e));
             }
+            activeTurns.delete(turn);
         }
     };
     return streamSSE(c, (stream) => (unsaved ? Tracer.withoutRecording(() => runTurn(stream)) : runTurn(stream)));
