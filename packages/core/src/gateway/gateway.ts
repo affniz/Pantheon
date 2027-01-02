@@ -21,7 +21,10 @@ export interface CompleteOptions {
 
 /** The slice of a chat-completion response `complete()` consumes — same shape streamed or not. */
 interface CompletionResponse {
+    /** The model that answered. LiteLLM gives another one than was asked for after a fallback. */
+    model?: string;
     choices: Array<{
+        finish_reason?: string | null;
         message: {
             content?: string | null;
             reasoning_content?: string | null;
@@ -30,6 +33,9 @@ interface CompletionResponse {
     }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
 }
+
+/** Added to an answer that ends where the model ran out of output tokens, not where it was done. */
+export const CUT_OFF_NOTE = "\n\n[The answer was cut off here: the model reached its output limit. Ask it to continue.]";
 
 /** Marks an error raised after text had already been streamed to the caller. */
 class PartialStreamError extends Error {
@@ -241,6 +247,7 @@ export class Gateway {
             stream_options: { include_usage: true },
         }, ...this.requestOptions())) as AsyncIterable<{
             choices: Array<{
+                finish_reason?: string | null;
                 delta?: {
                     content?: string | null;
                     reasoning_content?: string | null;
@@ -248,6 +255,7 @@ export class Gateway {
                 };
             }>;
             usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
+            model?: string;
         }>;
 
         let content = "";
@@ -255,10 +263,14 @@ export class Gateway {
         let emitted = false;
         const calls: Array<{ id: string; function: { name: string; arguments: string } }> = [];
         let usage: CompletionResponse["usage"];
+        let model: string | undefined;
+        let finishReason: string | undefined;
 
         try {
             for await (const chunk of stream) {
+                if (chunk.model) model = chunk.model;
                 const delta = chunk.choices[0]?.delta;
+                if (chunk.choices[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
                 if (delta?.reasoning_content) reasoning += delta.reasoning_content;
                 if (delta?.content) {
                     content += delta.content;
@@ -283,7 +295,8 @@ export class Gateway {
 
         const toolCalls = calls.filter(Boolean).filter((c) => c.function.name);
         return {
-            choices: [{ message: { content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) } }],
+            ...(model ? { model } : {}),
+            choices: [{ ...(finishReason ? { finish_reason: finishReason } : {}), message: { content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) } }],
             ...(usage ? { usage } : {}),
         };
     }
@@ -391,6 +404,8 @@ export class Gateway {
     ): Promise<{
         message: ChatMessage;
         usage: { inputTokens: number; outputTokens: number };
+        /** The model ran out of output tokens before it was done. */
+        cutOff?: boolean;
     }> {
         // Only apply failover if the requested model is the head of the chain
         const failoverChain = this.failoverChain();
@@ -421,6 +436,8 @@ export class Gateway {
     ): Promise<{
         message: ChatMessage;
         usage: { inputTokens: number; outputTokens: number };
+        /** The model ran out of output tokens before it was done. */
+        cutOff?: boolean;
     }> {
         let firstError: unknown;
         let toolTrouble: { modelId: string; error: unknown } | undefined;
@@ -475,6 +492,8 @@ export class Gateway {
     ): Promise<{
         message: ChatMessage;
         usage: { inputTokens: number; outputTokens: number };
+        /** The model ran out of output tokens before it was done. */
+        cutOff?: boolean;
     }> {
         return Tracer.startSpan(
             "llm.completion",
@@ -600,10 +619,13 @@ export class Gateway {
                     ...(choice.message.reasoning_content ? { reasoningContent: choice.message.reasoning_content } : {}),
                 };
 
-                // Record usage
-                await this.recordUsage(modelId, inputTokens, outputTokens, messages);
+                const servedBy = this.servedBy(modelId, response.model);
+                if (servedBy !== modelId) span.attributes.servedBy = servedBy;
+                await this.recordUsage(servedBy, inputTokens, outputTokens, messages);
 
-                return { message, usage: { inputTokens, outputTokens } };
+                const cutOff = choice.finish_reason === "length";
+                if (cutOff) span.attributes.cutOff = true;
+                return { message, usage: { inputTokens, outputTokens }, ...(cutOff ? { cutOff } : {}) };
             }
         );
     }
@@ -628,10 +650,13 @@ export class Gateway {
 
         let inputTokens = 0;
         let outputTokens = 0;
+        let servedModel: string | undefined;
 
         for await (const chunk of stream) {
+            if (chunk.model) servedModel = chunk.model;
             const delta = chunk.choices[0]?.delta?.content;
             if (delta) yield delta;
+            if (chunk.choices[0]?.finish_reason === "length") yield CUT_OFF_NOTE;
 
             if (chunk.usage) {
                 inputTokens = chunk.usage.prompt_tokens;
@@ -639,7 +664,23 @@ export class Gateway {
             }
         }
 
-        await this.recordUsage(modelId, inputTokens, outputTokens, messages);
+        await this.recordUsage(this.servedBy(modelId, servedModel), inputTokens, outputTokens, messages);
+    }
+
+    /**
+     * Who to put the usage of a request for `modelId` down to: LiteLLM may have passed it on
+     * to a fallback model, whose price is another. Prefers the id from the configuration;
+     * providers also answer with more exact names of the same model (gpt-4o-2024-08-06).
+     */
+    private servedBy(modelId: string, answeredAs: string | undefined): string {
+        const plain = (name: string) => name.slice(name.lastIndexOf("/") + 1);
+        if (!answeredAs) return modelId;
+        const answered = plain(answeredAs);
+        // "gpt-4" also answers as "gpt-4-0613", but "gpt-4o" is another model
+        const isRequested = (name: string) => answered === name || (answered.startsWith(name) && /^[-:@]/.test(answered.slice(name.length)));
+        if ([modelId, this.upstreamModelName(modelId)].some((name) => isRequested(plain(name)))) return modelId;
+        const configured = this.registry.list().find((m) => m.id === answeredAs || plain(m.modelName ?? m.id) === answered);
+        return configured?.id ?? answeredAs;
     }
 
     /**
