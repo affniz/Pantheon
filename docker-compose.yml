@@ -24,6 +24,9 @@ services:
       context: .
       dockerfile: Dockerfile.server
     container_name: pantheon-server
+    # On Linux, files that the agent writes into your projects belong to this user. Set both
+    # in .env to your own (`id -u`, `id -g`) so that they are not root's.
+    user: "${PANTHEON_UID:-0}:${PANTHEON_GID:-0}"
     ports:
       # Published to this machine only. To reach the API from other hosts, change
       # this to "3000:3000" AND set PANTHEON_AUTH=required in .env.
@@ -41,6 +44,15 @@ services:
       # Fallback workspace root used when the CLI doesn't send workingDir.
       # Override this to point at a specific project if needed.
       - PANTHEON_WORKSPACE=${PANTHEON_WORKSPACE:-${HOME}}
+      # Settings (~/.pantheon/config.yml) and plugins are looked up in the home directory,
+      # which is mounted below. Leave `gateway.baseUrl` out of that file: it would take the
+      # place of LITELLM_BASE_URL, and localhost is another machine in here.
+      - HOME=${HOME}
+      # Run the agent's commands in containers of their own (see README → Tool Use & Sandbox).
+      # That also needs a docker client and daemon in this container.
+      - PANTHEON_EXEC=${PANTHEON_EXEC:-}
+      - PANTHEON_EXEC_IMAGE=${PANTHEON_EXEC_IMAGE:-}
+      - PANTHEON_EXEC_NETWORK=${PANTHEON_EXEC_NETWORK:-}
       # ── Storage ────────────────────────────────────────────────────────────
       # Default: SQLite on the named volume below, so sessions survive container
       # rebuilds. To use PostgreSQL instead, set DATABASE_URL in .env — e.g. for

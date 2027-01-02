@@ -1,0 +1,15 @@
+# Keeps the build fast, and local builds and secrets out of it
+.git
+.github
+.env
+.env.*
+**/node_modules
+**/dist
+**/.turbo
+**/*.tsbuildinfo
+**/.DS_Store
+.pnpm-store
+.pantheon
+evals
+plugins
+*.md

@@ -29,7 +29,11 @@ FROM node:22-alpine
 WORKDIR /app
 
 # ripgrep backs the agent's `grep` tool; without it every codebase search fails.
-RUN apk add --no-cache ripgrep
+# git is for the agent's git commands, and tells the code map what to leave out.
+RUN apk add --no-cache ripgrep git
+# Mounted projects belong to another user than the one in here, and git refuses to work in
+# such a repository unless told that it is safe.
+ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=*
 
 RUN corepack enable && corepack prepare pnpm@11.20.0 --activate
 
@@ -54,6 +58,8 @@ ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 # SQLite location when DATABASE_URL is not set — mount a volume here to persist it.
 ENV PANTHEON_DB_PATH=/data/pantheon.db
+# Writable for whichever user the container runs as (a new volume starts as a copy of this)
+RUN mkdir -p /data && chmod 1777 /data
 VOLUME ["/data"]
 EXPOSE 3000
 
