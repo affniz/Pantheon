@@ -11,6 +11,7 @@ import type { Sandbox } from "../sandbox/sandbox.js";
 import { PermissionUnansweredError, type PermissionManager } from "../sandbox/permission-manager.js";
 import { createHash } from "node:crypto";
 import { permanentFailure } from "../gateway/errors.js";
+import { CUT_OFF_NOTE } from "../gateway/gateway.js";
 import { Tracer } from "../tracing/tracer.js";
 import { limitToolOutput } from "../tools/limit-output.js";
 
@@ -276,6 +277,7 @@ export class AgentRuntime {
                     textEmitted = true;
                     onText(content);
                 }
+                if (result.cutOff && !result.message.toolCalls?.length) onText(CUT_OFF_NOTE);
                 return result;
             };
 
@@ -409,6 +411,7 @@ export class AgentRuntime {
 
                 // Send to LLM with tool definitions
                 let message: ChatMessage;
+                let cutOff: boolean;
                 try {
                     const result = await completeLive(
                         workingMessages,
@@ -416,6 +419,7 @@ export class AgentRuntime {
                         tools.length > 0 ? tools : undefined
                     );
                     message = result.message;
+                    cutOff = result.cutOff ?? false;
                 } catch (apiError) {
                     // Nothing done yet, or a failure the next request will hit as well (no
                     // credit, bad key, …): report it instead of asking the model again.
@@ -432,18 +436,19 @@ export class AgentRuntime {
                             `[Automatic message] The last model request failed (${errMsg.slice(0, 500)}), so the turn has to end here. ` +
                             "Without calling any more tools, say that the task was interrupted by an error, what was completed so far, and what is left to do.",
                     });
-                    let account: ChatMessage;
+                    let account: string;
                     try {
-                        account = (await completeLive(workingMessages, currentDecision.selectedModelId)).message;
+                        const result = await completeLive(workingMessages, currentDecision.selectedModelId);
+                        account = result.message.content + (result.cutOff ? CUT_OFF_NOTE : "");
                     } catch {
                         throw apiError; // the original failure is the one worth reporting
                     }
-                    return finish(account.content, { decision: currentDecision, iterations, escalated });
+                    return finish(account, { decision: currentDecision, iterations, escalated });
                 }
 
                 // If no tool calls → this is the final response
                 if (!message.toolCalls || message.toolCalls.length === 0) {
-                    return finish(message.content, { decision: currentDecision, iterations, escalated });
+                    return finish(message.content + (cutOff ? CUT_OFF_NOTE : ""), { decision: currentDecision, iterations, escalated });
                 }
 
                 // LLM wants to call tools — add the assistant message to history
@@ -618,13 +623,13 @@ export class AgentRuntime {
                     "Please provide your final response based on the information gathered so far.",
             });
 
-            const { message: finalMessage } = await completeLive(
+            const { message: finalMessage, cutOff: finalCutOff } = await completeLive(
                 workingMessages,
                 currentDecision.selectedModelId
                 // No tools — force a text response
             );
 
-            return finish(finalMessage.content, { decision: currentDecision, iterations, escalated });
+            return finish(finalMessage.content + (finalCutOff ? CUT_OFF_NOTE : ""), { decision: currentDecision, iterations, escalated });
         }; // end runFn
 
 

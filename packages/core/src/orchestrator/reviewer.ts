@@ -1,5 +1,6 @@
 import type { SubTask, TaskPlan, ChatMessage } from "@pantheon/shared";
 import type { Gateway } from "../gateway/gateway.js";
+import { CUT_OFF_NOTE } from "../gateway/gateway.js";
 import { Tracer } from "../tracing/tracer.js";
 import { OrchestrationStore } from "./store.js";
 import type { VerificationResult } from "./verifier.js";
@@ -125,6 +126,8 @@ export class ReviewerAgent {
                     this.config.onText ? { onToken: this.config.onText } : {},
                 );
 
+                if (response.cutOff) this.config.onText?.(CUT_OFF_NOTE);
+
                 // Cancelled tasks did not happen either: only "completed" counts
                 const doneCount = completedTasks.filter((t) => t.status === "completed").length;
                 const allDone = doneCount === completedTasks.length;
@@ -141,7 +144,7 @@ export class ReviewerAgent {
                 const reviewResult: ReviewResult = {
                     approved,
                     feedback,
-                    finalResponse: response.message.content,
+                    finalResponse: response.message.content + (response.cutOff ? CUT_OFF_NOTE : ""),
                     agentId,
                 };
 
