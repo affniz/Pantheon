@@ -70,7 +70,7 @@ export interface EvalClient {
         orchestrate?: boolean | "auto";
         model?: string;
         noTools?: boolean;
-    }): AsyncGenerator<{ event: string; data: Record<string, unknown> }>;
+    }, signal?: AbortSignal): AsyncGenerator<{ event: string; data: Record<string, unknown> }>;
     respondToToolPermission(toolCallId: string, decision: "allow_once" | "always_allow" | "deny"): Promise<void>;
     getCostSummary(sessionId?: string): Promise<{ summary: { totalInputTokens: number; totalOutputTokens: number; totalCostUsd: number } }>;
 }
@@ -236,13 +236,14 @@ export async function runTask(client: EvalClient, task: EvalTask, options: RunOp
         timer.unref();
     });
 
+    const giveUp = new AbortController();
     const stream = client.chat({
         prompt: task.prompt,
         workingDir: projectDir,
         ...(task.orchestrate !== undefined ? { orchestrate: task.orchestrate } : {}),
         ...(task.model ? { model: task.model } : {}),
         ...(task.noTools ? { noTools: true } : {}),
-    });
+    }, giveUp.signal);
 
     const consume = (async () => {
         for await (const { event, data } of stream) {
@@ -268,9 +269,11 @@ export async function runTask(client: EvalClient, task: EvalTask, options: RunOp
     });
 
     if ((await Promise.race([consume, timedOut])) === "timeout") {
+        // Closing the connection stops the turn on the server too. Left open, it would compete
+        // with the next task, and keep this process from exiting.
+        giveUp.abort(new Error("The task took too long."));
+        await Promise.race([consume, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
         error = `timed out after ${deadline / 1000}s`;
-        // Stop reading; the server finishes or abandons the turn on its own
-        void stream.return(undefined).catch(() => {});
     }
     if (timer) clearTimeout(timer);
 
