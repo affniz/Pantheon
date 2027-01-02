@@ -89,7 +89,15 @@ function listDir(
     recursive: boolean,
     output: string[]
 ): boolean {
-    const entries = fs.readdirSync(currentPath, { withFileTypes: true });
+    let entries: fs.Dirent[];
+    try {
+        entries = fs.readdirSync(currentPath, { withFileTypes: true });
+    } catch (error) {
+        if (depth === 0) throw error;
+        // One folder that may not be read should not hide all the others
+        output.push(`${"  ".repeat(depth)}(cannot be read: ${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
+        return true;
+    }
 
     // Sort: directories first, then files, alphabetically
     entries.sort((a, b) => {
@@ -120,12 +128,18 @@ function listDir(
                 if (!complete) return false;
             }
         } else {
-            const size = fs.statSync(path.join(currentPath, entry.name)).size;
-            const sizeStr = formatSize(size);
-            output.push(`${indent}📄 ${relativePath} (${sizeStr})`);
+            output.push(`${indent}📄 ${relativePath} (${sizeOf(path.join(currentPath, entry.name))})`);
         }
     }
     return true;
+}
+
+function sizeOf(file: string): string {
+    try {
+        return formatSize(fs.statSync(file).size);
+    } catch {
+        return "broken link"; // what it points to does not exist, or is the link itself
+    }
 }
 
 function formatSize(bytes: number): string {
