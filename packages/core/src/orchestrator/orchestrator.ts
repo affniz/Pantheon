@@ -22,7 +22,7 @@ import { ReviewerAgent } from "./reviewer.js";
 import { runVerification, type VerificationResult } from "./verifier.js";
 import { FileCoordinator } from "../sandbox/file-coordinator.js";
 import type { SpecialistCommon } from "./specialist.js";
-import type { AgentConfig } from "../agent/agent-runtime.js";
+import { TurnFailedError, TurnInterruptedError, type AgentConfig } from "../agent/agent-runtime.js";
 
 export interface OrchestratorConfig {
     gateway: Gateway;
@@ -130,6 +130,9 @@ export class Orchestrator {
 
                 span.attributes.agentId = orchestratorAgentId;
 
+                // What to tell the conversation if the run fails half-way
+                let doneSoFar = (): ChatMessage[] => [];
+
                 try {
                     const maxFixRounds = Math.max(0, this.config.maxFixRounds ?? 2);
                     // Shared by every agent of this run: serialises writes per file and
@@ -175,6 +178,7 @@ export class Orchestrator {
                     // ── 3. Execute — run each wave in parallel (role-based dispatch) ──
                     const taskResults = new Map<string, SubTask>();
                     const filesByTask = new Map<string, string[]>();
+                    doneSoFar = () => workDone([...taskResults.values()], files.writtenFiles().map((f) => f.path));
 
                     for (const wave of waves) {
                         this.config.signal?.throwIfAborted();
@@ -281,7 +285,11 @@ export class Orchestrator {
                     };
                 } catch (error) {
                     await store.failAgent(orchestratorAgentId, error);
-                    throw error;
+                    // Work that was done is part of the conversation even if its summary never came
+                    const done = doneSoFar();
+                    const signal = this.config.signal;
+                    if (signal?.aborted) throw new TurnInterruptedError(signal.reason, done);
+                    throw done.length > 0 ? new TurnFailedError(error, done) : error;
                 }
             });
         });
@@ -645,6 +653,19 @@ function conversationBefore(prompt: string, messages: ChatMessage[]): ChatMessag
 function transcriptOf(history: ChatMessage[]): string {
     return history.map((m) => `${m.role}: ${m.content}`).join("\n\n");
 }
+
+/** What a run that did not finish had done, as a message for the conversation. None if nothing. */
+function workDone(tasks: SubTask[], files: string[]): ChatMessage[] {
+    const completed = tasks.filter((t) => t.status === "completed");
+    if (completed.length === 0 && files.length === 0) return [];
+    const parts = [
+        ...completed.map((t) => `Finished: ${t.title}\n${(t.result ?? "").slice(0, MAX_TASK_RESULT_CHARS)}`),
+        ...(files.length > 0 ? [`Files written or edited:\n${files.map((f) => `  - ${f}`).join("\n")}`] : []),
+    ];
+    return [{ role: "assistant", content: parts.join("\n\n"), timestamp: new Date() }];
+}
+/** Longest account of one finished task kept in the message above. */
+const MAX_TASK_RESULT_CHARS = 2000;
 
 /** Paths an agent successfully wrote or edited, in order, without duplicates. */
 function filesWrittenBy(calls: ToolCall[], results: ToolResult[]): string[] {

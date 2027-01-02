@@ -485,6 +485,32 @@ describe("end-to-end: single agent", () => {
         expect(await count()).toBe(before + 1);
     }, 20_000);
 
+    it("work done before a failure is remembered, and the next message builds on it", async () => {
+        for (const save of [true, false]) {
+            fs.rmSync(path.join(project, "notes.txt"), { force: true });
+            let failing = false;
+            respond = (req) => {
+                if (failing) return { status: 413 }; // not worth a retry, so the turn ends here
+                if (!req.tools) return { content: "?" };
+                failing = true;
+                return { content: "Writing it.", toolCall: { id: "w1", name: "write_file", args: { path: "notes.txt", content: "done" } } };
+            };
+            const failed = await chat({ prompt: "write src/notes", workingDir: project, model: "deepseek-v4-flash", save });
+            expect(failed.at(-1)!.event).toBe("error");
+            expect(fs.existsSync(path.join(project, "notes.txt"))).toBe(true);
+            const sessionId = failed.at(-1)!.data["sessionId"];
+            expect(sessionId).toEqual(expect.any(String));
+
+            script("simple", [{ content: "It was already written." }]);
+            await chat({ prompt: "try again", sessionId, workingDir: project, model: "deepseek-v4-flash", save });
+            const sent = requests.filter((r) => r.tools).at(-1)!.messages.filter((m) => m.role !== "system");
+            expect(sent.map((m) => m.role)).toEqual(["user", "assistant", "tool", "assistant", "user"]);
+            expect(sent[1]!.tool_calls![0]!.id).toBe("w1");
+            expect(sent[2]).toMatchObject({ tool_call_id: "w1", content: expect.stringContaining("Successfully wrote") });
+            expect(sent[3]!.content).toMatch(/^\[This turn ended with an error before it finished: .*\. Changes already made to files remain in place\.\]$/);
+        }
+    }, 20_000);
+
     it("a first message too large for the model is not carried into the next one", async () => {
         respond = () => ({ status: 413 });
         const events = await chat({ prompt: "summarise this", workingDir: project, model: "deepseek-v4-flash" });
@@ -675,6 +701,27 @@ describe("end-to-end: orchestration", () => {
             expect(events.find((e) => e.event === "routing")!.data).toMatchObject({ tier: "general", selectedModelId: "llama-smart" });
         });
     });
+
+    it("remembers what was done when only the review fails", async () => {
+        orchestrationScript({
+            plan: [{ id: "task-1", title: "Add the module", description: "d", dependencies: [], taskRole: "code" }],
+            specialist: [
+                { toolCall: { id: "w1", name: "write_file", args: { path: "src/math.ts", content: "export {};\n" } } },
+                { content: "Added an add function." },
+            ],
+            review: "never given",
+        });
+        const scripted = respond;
+        respond = (req) => (systemOf(req).startsWith("You are a reviewer agent") ? { status: 413 } : scripted(req));
+        const events = await chat({ prompt: "add a math module", workingDir: project, orchestrate: true });
+        expect(events.at(-1)!.event).toBe("error");
+
+        const stored = await new core.SessionManager().getMessages(String(events.at(-1)!.data["sessionId"]));
+        expect(stored.map((m) => m.role)).toEqual(["user", "assistant", "assistant"]);
+        expect(stored[1]!.content).toContain("Finished: Add the module\nAdded an add function.");
+        expect(stored[1]!.content).toContain(path.join("src", "math.ts"));
+        expect(stored[2]!.content).toContain("ended with an error before it finished");
+    }, 20_000);
 
     it("repairs a change that breaks the project's own checks", async () => {
         // A real project with a real check: `pnpm test` runs a node script

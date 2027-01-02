@@ -5,7 +5,7 @@ import type { Gateway } from "../../gateway/gateway.js";
 import type { PermissionManager } from "../../sandbox/permission-manager.js";
 import type { Sandbox } from "../../sandbox/sandbox.js";
 import { ToolRegistry } from "../../tools/tool-registry.js";
-import { AgentRuntime } from "../agent-runtime.js";
+import { AgentRuntime, TurnFailedError } from "../agent-runtime.js";
 
 let _testDb: PantheonDatabase | null = null;
 vi.mock("../../db/client.js", async (importOriginal) => {
@@ -16,7 +16,7 @@ vi.mock("../../db/client.js", async (importOriginal) => {
 type Step = "tool" | Error | string;
 
 /** Run a turn against a scripted model: call a tool, fail, or answer. */
-async function run(steps: Step[], onText?: (t: string) => void) {
+async function run(steps: Step[], onText?: (t: string) => void, permissionManager = { check: async () => true } as unknown as PermissionManager) {
     const requests: Array<{ messages: ChatMessage[]; tools: boolean }> = [];
     const complete = vi.fn(async (messages: ChatMessage[], _model: string, tools?: unknown[]) => {
         requests.push({ messages: structuredClone(messages), tools: Boolean(tools) });
@@ -38,7 +38,7 @@ async function run(steps: Step[], onText?: (t: string) => void) {
         execute: async () => "wrote file.ts",
     });
     const runtime = new AgentRuntime(gateway, tools, {
-        maxIterations: 5, sandbox: {} as Sandbox, permissionManager: { check: async () => true } as unknown as PermissionManager,
+        maxIterations: 5, sandbox: {} as Sandbox, permissionManager,
         ...(onText ? { onText } : {}),
     });
     return { requests, turn: runtime.run([{ role: "user", content: "go" }]) };
@@ -70,6 +70,24 @@ describe("a model request that fails", () => {
         const { requests, turn } = await run(["tool", new Error("402 Insufficient Balance"), "never asked"]);
         await expect(turn).rejects.toThrow("Insufficient Balance");
         expect(requests).toHaveLength(2);
+    });
+
+    it("keeps an account of what was done before", async () => {
+        const cause = new Error("402 Insufficient Balance");
+        const error = await (await run(["tool", cause])).turn.catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(TurnFailedError);
+        expect(error).toMatchObject({ message: cause.message, cause });
+        const { messages } = error as TurnFailedError;
+        expect(messages.map((m) => [m.role, m.content])).toEqual([["assistant", ""], ["tool", "wrote file.ts"]]);
+    });
+
+    it("gives every tool call a result, also when the failure came between calls", async () => {
+        const failing = { check: async () => { throw new Error("approval channel broke"); } } as unknown as PermissionManager;
+        const error = await (await run(["tool"], undefined, failing)).turn.catch((e: unknown) => e);
+        expect((error as TurnFailedError).messages).toMatchObject([
+            { role: "assistant", toolCalls: [{ id: "call_1" }] },
+            { role: "tool", toolCallId: "call_1", content: expect.stringContaining("No result") },
+        ]);
     });
 
     it("twice: reports the original failure, not the second one", async () => {
