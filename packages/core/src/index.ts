@@ -88,7 +88,7 @@ export { MCPClient, StdioTransport, SSETransport, mcpToolToDefinition, createMCP
 export type { MCPTransportConfig, StdioTransportConfig, SSETransportConfig, MCPToolDefinition, MCPToolCallResult, ServerCapabilities } from "./mcp/index.js";
 
 // ── v0.8: Consensus & A/B ────────────────────────────────────────────────────
-export { ConsensusEngine, ConsensusStore } from "./consensus/index.js";
+export { ConsensusEngine, ConsensusFailedError, ConsensusStore } from "./consensus/index.js";
 export type { ConsensusRunSummary, ConsensusRunDetail } from "./consensus/index.js";
 export { ABRouter, QualityJudge, ABStore } from "./ab/index.js";
 export type { ABResolution } from "./ab/index.js";

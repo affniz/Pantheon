@@ -18,6 +18,14 @@ User prompt:
 Model responses:
 {{RESPONSES}}`;
 
+/** Thrown when not one of the models answered. Reads like the first model's error (its `cause`). */
+export class ConsensusFailedError extends Error {
+    constructor(cause: unknown, readonly responses: ConsensusResponse[]) {
+        super(cause instanceof Error ? cause.message : String(cause), { cause });
+        this.name = "ConsensusFailedError";
+    }
+}
+
 /**
  * ConsensusEngine fans out a prompt to multiple models in parallel and synthesizes
  * the best answer from all responses.
@@ -40,6 +48,7 @@ export class ConsensusEngine {
     /**
      * Fan out `messages` to all configured models in parallel.
      * Returns all individual responses + a synthesized result.
+     * @throws ConsensusFailedError when no model answered: an error is not an answer
      */
     async run(messages: ChatMessage[], sessionId?: string): Promise<ConsensusResult> {
         const prompt = messages.filter((m) => m.role === "user").at(-1)?.content ?? "";
@@ -73,9 +82,8 @@ export class ConsensusEngine {
         let synthesisLatencyMs: number;
 
         if (successfulResponses.length === 0) {
-            // All models failed — return the last error message
-            synthesizedContent = responses[0]?.error ?? "All models failed to respond.";
-            synthesisLatencyMs = 0;
+            const failure = fanOutResults.find((r) => r.status === "rejected");
+            throw new ConsensusFailedError(failure ? failure.reason : "None of the models gave an answer.", responses);
         } else if (successfulResponses.length === 1) {
             // Only one model succeeded — no need to synthesize
             synthesizedContent = successfulResponses[0]!.content;

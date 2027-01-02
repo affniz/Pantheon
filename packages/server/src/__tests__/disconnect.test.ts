@@ -129,6 +129,14 @@ describe("when the client disconnects", () => {
         expect(messages.filter((m) => m.role === "tool").map((m) => m.toolCallId)).toEqual(calls);
     });
 
+    it("does not store one model's answer as the consensus of all", async () => {
+        respond = (_s, r) => (r.model === "llama-smart" ? { content: "The quick answer." } : "hang");
+        const id = await chatThenLeave({ prompt: "tabs or spaces?", consensus: true }, () => requests.length >= 3);
+        await stopped(id);
+        expect((await stored(id)).map((m) => m.role)).toEqual(["user", "assistant"]);
+        expect(JSON.stringify(await stored(id))).not.toContain("The quick answer.");
+    });
+
     it("stops an orchestration: running agents end, later tasks never start", async () => {
         const plan = [
             { id: "a", title: "First", description: "d", dependencies: [], taskRole: "code" },
