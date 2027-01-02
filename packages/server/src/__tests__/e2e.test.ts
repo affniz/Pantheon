@@ -471,6 +471,26 @@ describe("end-to-end: single agent", () => {
         expect(await turn(project)).toMatchObject({ model: "deepseek-v4-flash", warnings: [] });
     });
 
+    it("an A/B experiment does not replace a model the user picked", async () => {
+        const configFile = path.join(tmpHome, ".pantheon", "config.yml");
+        fs.mkdirSync(path.dirname(configFile), { recursive: true });
+        fs.writeFileSync(configFile, "ab: { experiments: [{ id: exp, active: true, controlModelId: deepseek-v4-pro, variantModelId: deepseek-v4-pro, splitPercent: 50 }] }\n");
+        try {
+            const modelFor = async (body: Record<string, unknown>) => {
+                script("simple", [{ content: "ok" }]);
+                const events = await chat({ prompt: "rename src/a.ts", workingDir: project, orchestrate: false, ...body });
+                return events.find((e) => e.event === "routing")!.data["selectedModelId"];
+            };
+            expect(await modelFor({})).toBe("deepseek-v4-pro");
+            expect(await modelFor({ model: "deepseek-v4-flash" })).toBe("deepseek-v4-flash");
+            expect(await modelFor({ model: "deepseek-v4-flash", experimentId: "exp" })).toBe("deepseek-v4-pro");
+            // The two experiment runs are graded in the background; that must not reach into the next test
+            await expect.poll(() => requests.filter((r) => !r.tools && !systemOf(r).startsWith("You are a task complexity classifier")).length).toBe(2);
+        } finally {
+            fs.rmSync(configFile);
+        }
+    });
+
     it("an unreachable classifier does not fail the request", async () => {
         const queue: Reply[] = [{ content: "Here is the refactor." }];
         respond = (req) => (systemOf(req).startsWith("You are a task complexity classifier") ? { status: 400 } : queue.shift() ?? { content: "?" });
