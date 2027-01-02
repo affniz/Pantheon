@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import { PantheonApiClient } from "../api-client.js";
 import { getServerUrl, ensureServerRunning } from "../server-manager.js";
+import { completeId } from "../short-id.js";
 
 const dim = chalk.hex("#6B7280");
 const accent = chalk.hex("#56B6C2");
@@ -50,7 +51,9 @@ export async function consensusShow(id: string) {
     try {
         await ensureServerRunning();
         const client = new PantheonApiClient(getServerUrl());
-        const res = await (client as any).get(`/api/consensus/${id}`);
+        const runId = await completeId("consensus run", id, async () =>
+            ((await (client as any).get("/api/consensus", { limit: 100 })) as { runs: Array<{ id: string }> }).runs.map((r) => r.id));
+        const res = await (client as any).get(`/api/consensus/${runId}`);
         const run = (res as any).run as {
             id: string;
             sessionId: string | null;

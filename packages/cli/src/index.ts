@@ -195,19 +195,19 @@ sessionsCmd
 sessionsCmd
     .command("show")
     .description("Show session details")
-    .argument("<id>", "Session ID")
+    .argument("<id>", "Session ID, or its first characters")
     .action(sessionsShow);
 
 sessionsCmd
     .command("delete")
     .description("Delete a session permanently")
-    .argument("<id>", "Session ID")
+    .argument("<id>", "Session ID, or its first characters")
     .action(sessionsDelete);
 
 sessionsCmd
     .command("archive")
     .description("Archive a session")
-    .argument("<id>", "Session ID")
+    .argument("<id>", "Session ID, or its first characters")
     .action(sessionsArchive);
 
 // ── Agents ────────────────────────────────────────────────────────────────────
@@ -223,7 +223,7 @@ agentsCmd
 agentsCmd
     .command("show")
     .description("Show agent details")
-    .argument("<id>", "Agent ID")
+    .argument("<id>", "Agent ID, or its first characters")
     .action(agentsShow);
 
 agentsCmd
@@ -236,7 +236,7 @@ agentsCmd
 agentsCmd
     .command("plan")
     .description("Show task plan for a session")
-    .argument("<sessionId>", "Session ID")
+    .argument("<sessionId>", "Session ID, or its first characters")
     .action(agentsPlan);
 
 // ── Plugins ───────────────────────────────────────────────────────────────────
@@ -300,7 +300,7 @@ consensusCmd
 consensusCmd
     .command("show")
     .description("Show per-model responses and synthesized answer for a consensus run")
-    .argument("<id>", "Consensus run ID")
+    .argument("<id>", "Consensus run ID, or its first characters")
     .action(consensusShow);
 
 // ── A/B (v0.8) ───────────────────────────────────────────────────────────────

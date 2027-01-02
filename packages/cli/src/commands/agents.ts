@@ -2,6 +2,7 @@ import chalk from "chalk";
 import { PantheonApiClient } from "../api-client.js";
 import { ensureServerRunning, getServerUrl } from "../server-manager.js";
 import { resolveToken } from "../credentials.js";
+import { completeId, completeSessionId } from "../short-id.js";
 
 const dim = chalk.hex("#6B7280");
 const accent = chalk.hex("#56B6C2");
@@ -103,13 +104,9 @@ export async function agentsShow(id: string) {
     await ensureServerRunning();
     const client = new PantheonApiClient();
 
-    let agent: AgentRow;
-    try {
-        agent = (await client.getAgent(id)) as AgentRow;
-    } catch (err) {
-        console.error(chalk.red(`  Agent "${id}" not found or error fetching details.`));
-        process.exit(1);
-    }
+    const agentId = await completeId("agent", id, async () =>
+        ((await client.listAgents({ limit: 500 })) as AgentRow[]).map((a) => a.agentId));
+    const agent = (await client.getAgent(agentId)) as AgentRow;
 
     console.log("");
     console.log(`  ${brand.bold("◆")} ${chalk.white.bold("Agent Details")}`);
@@ -146,9 +143,10 @@ export async function agentsShow(id: string) {
     console.log("");
 }
 
-export async function agentsPlan(sessionId: string) {
+export async function agentsPlan(session: string) {
     await ensureServerRunning();
     const client = new PantheonApiClient();
+    const sessionId = await completeSessionId(client, session);
 
     let agents: AgentRow[];
     try {
@@ -268,9 +266,10 @@ export async function agentsWatch(opts: { session?: string; json?: boolean }): P
     await ensureServerRunning();
     const server = getServerUrl();
     const token = resolveToken(server);
+    const sessionId = opts.session ? await completeSessionId(new PantheonApiClient(server), opts.session) : undefined;
 
     const url = new URL(server.replace(/^http/, "ws") + "/api/ws");
-    if (opts.session) url.searchParams.set("sessionId", opts.session);
+    if (sessionId) url.searchParams.set("sessionId", sessionId);
     // The WebSocket API cannot send an Authorization header, hence the query parameter
     if (token) url.searchParams.set("access_token", token);
 
@@ -281,7 +280,7 @@ export async function agentsWatch(opts: { session?: string; json?: boolean }): P
         opened = true;
         if (!opts.json) {
             console.log("");
-            console.log(`  ${brand.bold("◆")} ${chalk.white.bold("Live agent activity")} ${dim(opts.session ? `session ${opts.session.slice(0, 8)}` : "all sessions")}`);
+            console.log(`  ${brand.bold("◆")} ${chalk.white.bold("Live agent activity")} ${dim(sessionId ? `session ${sessionId.slice(0, 8)}` : "all sessions")}`);
             console.log(`  ${dim("Waiting for events… (Ctrl+C to stop)")}`);
             console.log("");
         }
