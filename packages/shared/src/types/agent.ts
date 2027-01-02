@@ -54,7 +54,7 @@ export type OrchestrationEvent =
     | { type: "orchestration_start"; planId: string; taskCount: number }
     | { type: "agent_spawned"; agent: AgentNode }
     | { type: "agent_progress"; agentId: string; message: string }
-    | { type: "agent_completed"; agentId: string; result: string }
+    | { type: "agent_completed"; agentId: string; /** The sub-task, as `agent_spawned` named it */ taskId?: string; result: string }
     | { type: "agent_failed"; agentId: string; error: string }
     | { type: "plan_created"; plan: TaskPlan }
     | { type: "review_result"; approved: boolean; feedback: string; finalResponse: string }

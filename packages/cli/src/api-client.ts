@@ -41,7 +41,7 @@ export type ChatSSEEvent =
     // v0.6 orchestration events
     | { event: "orchestration_start"; data: { type: string; planId: string; taskCount: number } }
     | { event: "agent_spawned"; data: { type: string; agent: Record<string, unknown> } }
-    | { event: "agent_completed"; data: { type: string; agentId: string; result: string } }
+    | { event: "agent_completed"; data: { type: string; agentId: string; taskId?: string; result: string } }
     | { event: "agent_failed"; data: { type: string; agentId: string; error: string } }
     | { event: "plan_created"; data: { type: string; plan: Record<string, unknown> } }
     | { event: "review_result"; data: { type: string; approved: boolean; feedback: string; finalResponse: string } }
