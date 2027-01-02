@@ -1,18 +1,16 @@
 import React, { useState, useEffect } from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useStdout } from "ink";
 import type { ChatMessage, RoutingDecision } from "@pantheon/shared";
 import { theme, getTierColor } from "./theme.js";
 
 export interface MessageProps {
   message: ChatMessage;
-  isLast: boolean;
   decision?: RoutingDecision | null;
   outputChars?: number | null;
 }
 
 export function Message({
   message,
-  isLast,
   decision,
   outputChars,
 }: MessageProps) {
@@ -37,7 +35,7 @@ export function Message({
       <Box paddingLeft={2}>
         <Text color={theme.colors.text}>{message.content}</Text>
       </Box>
-      {isLast && decision && (
+      {decision && (
         <Box paddingLeft={2}>
           <Text color={theme.colors.textDim}>
             ↳ routed: {decision.selectedModelId} ·{" "}
@@ -55,7 +53,33 @@ export interface StreamingMessageProps {
   text: string;
 }
 
-export function StreamingMessage({ text }: StreamingMessageProps) {
+/** Lines of the window that the input box, the status bar and a prompt need. */
+const RESERVED_ROWS = 16;
+
+/**
+ * The end of a text that is still being written, as much as fits in `rows` lines of
+ * `columns`. The whole of it is printed when it is complete.
+ */
+export function tailThatFits(text: string, rows: number, columns: number): string {
+  const lines = text.split("\n");
+  let used = 0;
+  let first = lines.length;
+  while (first > 0) {
+    used += Math.max(1, Math.ceil(lines[first - 1]!.length / columns));
+    if (used > rows) break;
+    first--;
+  }
+  if (first === 0) return text;
+  // One paragraph longer than the window: show the end of it
+  if (first === lines.length) return "…" + lines[lines.length - 1]!.slice(-(rows - 1) * columns);
+  return "…\n" + lines.slice(first).join("\n");
+}
+
+export function StreamingMessage({ text: fullText }: StreamingMessageProps) {
+  const { stdout } = useStdout();
+  const text = stdout.rows
+    ? tailThatFits(fullText, Math.max(4, stdout.rows - RESERVED_ROWS), Math.max(20, (stdout.columns ?? 80) - 6))
+    : fullText;
   const [showCursor, setShowCursor] = useState(true);
 
   useEffect(() => {

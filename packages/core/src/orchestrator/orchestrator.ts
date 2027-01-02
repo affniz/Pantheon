@@ -409,6 +409,7 @@ export class Orchestrator {
                     this.emit({
                         type: "agent_completed",
                         agentId: execResult.agentId,
+                        taskId: task.id,
                         result: execResult.result,
                     });
 
@@ -559,7 +560,7 @@ export class Orchestrator {
                 debuggerModelId: this.config.agentModelId,
             });
             const result = await agent.execute(task, [...history, { role: "user", content: plan.originalPrompt }]);
-            this.emit({ type: "agent_completed", agentId: result.agentId, result: result.result });
+            this.emit({ type: "agent_completed", agentId: result.agentId, taskId: task.id, result: result.result });
             return { ...task, status: "completed", result: result.result, agentId: result.agentId };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

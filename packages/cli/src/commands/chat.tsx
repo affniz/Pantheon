@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useCallback, useEffect } from "react";
-import { render, Box, useInput } from "ink";
+import { render, Box, Static, useInput } from "ink";
 import chalk from "chalk";
 import os from "node:os";
 import { ensureServerRunning, getServerUrl, getServerLogPath } from "../server-manager.js";
@@ -15,11 +15,19 @@ import { StatusBar } from "../ui/status-bar.js";
 import { ToolCallDisplay, ToolResultDisplay } from "../ui/tool-call.js";
 import { ToolPermission } from "../ui/tool-permission.js";
 
-/** Events rendered inline during an agent turn */
-type AgentEvent =
+/**
+ * What has happened in the chat, in order. Entries are printed once, above the live part of
+ * the screen, and then belong to the terminal. Ink clears the terminal, scrollback and all,
+ * whenever its live part is taller than the window, so that has to stay small.
+ */
+type LogEntry =
+    | { type: "message"; message: ChatMessage; decision?: RoutingDecision | null; outputChars?: number }
     | { type: "tool_call"; call: ToolCall; safety: "safe" | "destructive" }
-    | { type: "tool_result"; result: ToolResult }
-    | { type: "permission_prompt"; toolCallId: string; toolName: string; args: Record<string, unknown>; safety: "safe" | "destructive"; resolve: (decision: PermissionDecision) => void };
+    | { type: "tool_result"; result: ToolResult };
+
+/** An approval the server is waiting for */
+type Prompt =
+    { toolCallId: string; toolName: string; args: Record<string, unknown>; safety: "safe" | "destructive"; resolve: (decision: PermissionDecision) => void };
 
 interface Props {
     modelId?: string;
@@ -42,7 +50,7 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
 
     // Session state
     const [sessionId, setSessionId] = useState<string | null>(null);
-    const [messages, setMessages] = useState<ChatMessage[]>([]);
+    const [log, setLog] = useState<LogEntry[]>([]);
     const [isInitializing, setIsInitializing] = useState(true);
 
     // Model selector (kept client-side for display only — routing happens server-side)
@@ -53,9 +61,7 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
     const [isStreaming, setIsStreaming] = useState(false);
     const [streamedText, setStreamedText] = useState("");
     const [decision, setDecision] = useState<RoutingDecision | null>(null);
-    const [lastOutputChars, setLastOutputChars] = useState<number | null>(null);
-    const [agentEvents, setAgentEvents] = useState<AgentEvent[]>([]);
-    const [completedEvents, setCompletedEvents] = useState<AgentEvent[]>([]);
+    const [prompts, setPrompts] = useState<Prompt[]>([]);
 
     const submittingRef = useRef(false);
 
@@ -79,7 +85,9 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                         setSessionId(resume);
                         const msgs = await client.getSessionMessages(resume);
                         // Tool calls and results are part of the stored transcript; show the conversation only
-                        setMessages(msgs.filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim() !== ""));
+                        setLog(msgs
+                            .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim() !== "")
+                            .map((message) => ({ type: "message", message })));
                     }
                     // Session ID will be assigned by the server on first chat call
                 }
@@ -113,22 +121,29 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
             timestamp: new Date(),
         };
 
-        const updated = [...messages, userMessage];
-        setMessages(updated);
+        const append = (entry: LogEntry) => setLog((prev) => [...prev, entry]);
+        append({ type: "message", message: userMessage });
         setInput("");
         setIsStreaming(true);
         setStreamedText("");
-        setLastOutputChars(null);
-        setAgentEvents([]);
-        setCompletedEvents([]);
+        setPrompts([]);
 
-        const removePrompt = (toolCallId: string) =>
-            setAgentEvents((prev) => prev.filter((e) => e.type !== "permission_prompt" || e.toolCallId !== toolCallId));
+        const removePrompt = (toolCallId: string) => setPrompts((prev) => prev.filter((p) => p.toolCallId !== toolCallId));
 
         try {
             let accumulatedText = "";
+            let outputChars = 0;
+            let turnDecision: RoutingDecision | null = null;
             let finalSessionId = sessionId;
-            let iterations = 1;
+
+            /** Move the text so far to the log, so that what follows comes below it */
+            const logText = () => {
+                outputChars += accumulatedText.length;
+                const content = accumulatedText.trim();
+                if (content) append({ type: "message", message: { role: "assistant", content, timestamp: new Date() } });
+                accumulatedText = "";
+                setStreamedText("");
+            };
 
             const stream = client.chat({
                 ...(sessionId ? { sessionId } : {}),
@@ -149,7 +164,8 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
             for await (const evt of stream) {
                 switch (evt.event) {
                     case "routing":
-                        setDecision(evt.data as RoutingDecision);
+                        turnDecision = evt.data as RoutingDecision;
+                        setDecision(turnDecision);
                         break;
 
                     case "text":
@@ -160,7 +176,8 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                     case "tool_call": {
                         const d = evt.data;
                         const call: ToolCall = { id: d.id, name: d.name, arguments: d.arguments };
-                        setAgentEvents((prev) => [...prev, { type: "tool_call", call, safety: d.safety }]);
+                        logText();
+                        append({ type: "tool_call", call, safety: d.safety });
                         break;
                     }
 
@@ -168,10 +185,9 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                         const d = evt.data;
                         // Show the prompt and keep reading: the server is the one waiting for the
                         // answer, and it says so here when it stops waiting.
-                        setAgentEvents((prev) => [
+                        setPrompts((prev) => [
                             ...prev,
                             {
-                                type: "permission_prompt",
                                 toolCallId: d.toolCallId,
                                 toolName: d.toolName,
                                 args: d.args,
@@ -205,13 +221,12 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                             content: d.content,
                             isError: d.isError,
                         };
-                        setAgentEvents((prev) => [...prev, { type: "tool_result", result }]);
+                        append({ type: "tool_result", result });
                         break;
                     }
 
                     case "done":
                         finalSessionId = evt.data.sessionId;
-                        iterations = evt.data.iterations;
                         break;
 
                     case "error":
@@ -220,6 +235,7 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                         // The server has the message: stay in its session, so "try again" makes sense
                         else if (evt.data.sessionId) finalSessionId = evt.data.sessionId;
                         accumulatedText =
+                            (accumulatedText.trim() ? `${accumulatedText.trim()}\n\n` : "") +
                             `✗ ${evt.data.message}` +
                             (evt.data.hint ? `\n  ${evt.data.hint}` : "") +
                             `\n  Full error: ${getServerLogPath().replace(os.homedir(), "~")}`;
@@ -259,26 +275,21 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                     case "agent_spawned": {
                         const agent = evt.data.agent as { taskId?: string; role?: string };
                         if (agent?.taskId) {
-                            // Sub-task IDs are `${planId}_${localId}` — show the local part only
-                            const shortTask = agent.taskId.slice(agent.taskId.lastIndexOf("_") + 1);
-                            accumulatedText += `\n  ▶ [${agent.role ?? "executor"}] started ${shortTask}`;
+                            accumulatedText += `\n  ▶ ${taskLabel(agent.taskId)} started [${agent.role ?? "executor"}]`;
                             setStreamedText(accumulatedText);
                         }
                         break;
                     }
 
                     case "agent_completed": {
-                        const d = evt.data;
-                        accumulatedText += `\n  ✓ [agent:${String(d.agentId).slice(0, 6)}] completed`;
+                        accumulatedText += `\n  ✓ ${taskLabel(evt.data.taskId ?? evt.data.agentId)} completed`;
                         setStreamedText(accumulatedText);
                         break;
                     }
 
                     case "agent_failed": {
                         const d = evt.data;
-                        const label = String(d.agentId);
-                        const shortLabel = label.includes("_") ? label.slice(label.lastIndexOf("_") + 1) : label.slice(0, 6);
-                        accumulatedText += `\n  ✗ [agent:${shortLabel}] failed: ${d.error}`;
+                        accumulatedText += `\n  ✗ ${taskLabel(d.agentId)} failed: ${d.error}`;
                         setStreamedText(accumulatedText);
                         break;
                     }
@@ -349,105 +360,79 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
             // Update session id from server response
             setSessionId(finalSessionId);
 
-            const assistantMsg: ChatMessage = {
-                role: "assistant",
-                content: accumulatedText,
-                timestamp: new Date(),
-            };
-
-            setLastOutputChars(accumulatedText.length);
-            setCompletedEvents((current) => current);
-            setMessages([...updated, assistantMsg]);
-            setAgentEvents([]);
+            append({
+                type: "message",
+                message: { role: "assistant", content: accumulatedText.trim(), timestamp: new Date() },
+                decision: turnDecision,
+                outputChars: outputChars + accumulatedText.length,
+            });
 
         } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
-            setMessages([
-                ...updated,
-                { role: "assistant", content: `Error: ${errorMsg}`, timestamp: new Date() },
-            ]);
-            setAgentEvents([]); // a prompt left over from the failed turn has nobody waiting for it
+            append({ type: "message", message: { role: "assistant", content: `Error: ${errorMsg}`, timestamp: new Date() } });
         }
 
+        setPrompts([]); // one left over from the turn has nobody waiting for it
         setStreamedText("");
         setIsStreaming(false);
         submittingRef.current = false;
-    }, [messages, isStreaming, effectiveModelId, client, noTools, sessionId, noSave, isInitializing]);
+    }, [isStreaming, effectiveModelId, client, noTools, sessionId, noSave, isInitializing]);
 
     return (
-        <Box flexDirection="column" padding={1}>
-            {/* Message history */}
-            {messages.map((msg, i) => {
-                const isLastAssistant = msg.role === "assistant" && i === messages.length - 1;
-                return (
-                    <React.Fragment key={i}>
-                        {isLastAssistant && completedEvents.map((event, ei) => {
-                            switch (event.type) {
-                                case "tool_call":
-                                    return <ToolCallDisplay key={`cte-tc-${ei}`} call={event.call} safety={event.safety} />;
-                                case "tool_result":
-                                    return <ToolResultDisplay key={`cte-tr-${ei}`} result={event.result} />;
-                                default:
-                                    return null;
-                            }
-                        })}
-                        <Message
-                            message={msg}
-                            isLast={i === messages.length - 1}
-                            decision={msg.role === "assistant" ? decision : null}
-                            outputChars={
-                                msg.role === "assistant" && i === messages.length - 1
-                                    ? lastOutputChars
-                                    : null
-                            }
-                        />
-                    </React.Fragment>
-                );
-            })}
+        <>
+            {/* What is done: printed once. Not inside the box below: its padding would push the
+                last line out of the area that gets printed. */}
+            <Static items={log} style={{ paddingLeft: 1 }}>
+                {(entry, i) => {
+                    switch (entry.type) {
+                        case "message":
+                            return <Message key={i} message={entry.message} decision={entry.decision ?? null} outputChars={entry.outputChars ?? null} />;
+                        case "tool_call":
+                            return <ToolCallDisplay key={i} call={entry.call} safety={entry.safety} />;
+                        case "tool_result":
+                            return <ToolResultDisplay key={i} result={entry.result} />;
+                    }
+                }}
+            </Static>
+            <Box flexDirection="column" padding={1}>
+                {/* Agents working in parallel can ask at the same time. One prompt at a time, or a
+                    single key press would answer them all. */}
+                {prompts[0] && (
+                    <ToolPermission
+                        key={prompts[0].toolCallId}
+                        toolName={prompts[0].toolName}
+                        args={prompts[0].args}
+                        safety={prompts[0].safety}
+                        onDecision={prompts[0].resolve}
+                    />
+                )}
 
-            {/* Live agent events */}
-            {agentEvents.map((event, i) => {
-                switch (event.type) {
-                    case "tool_call":
-                        return <ToolCallDisplay key={`tc-${i}`} call={event.call} safety={event.safety} />;
-                    case "tool_result":
-                        return <ToolResultDisplay key={`tr-${i}`} result={event.result} />;
-                    case "permission_prompt":
-                        // Agents working in parallel can ask at the same time. One prompt at a
-                        // time, or a single key press would answer them all.
-                        if (event !== agentEvents.find((e) => e.type === "permission_prompt")) return null;
-                        return (
-                            <ToolPermission
-                                key={event.toolCallId}
-                                toolName={event.toolName}
-                                args={event.args}
-                                safety={event.safety}
-                                onDecision={event.resolve}
-                            />
-                        );
-                }
-            })}
+                {isStreaming && <StreamingMessage text={streamedText} />}
 
-            {isStreaming && <StreamingMessage text={streamedText} />}
+                <InputBox
+                    value={input}
+                    onChange={setInput}
+                    onSubmit={handleSubmit}
+                    modelId={displayModelId}
+                    tier={decision?.tier}
+                    isManual={isManual}
+                    isStreaming={isStreaming}
+                />
 
-            <InputBox
-                value={input}
-                onChange={setInput}
-                onSubmit={handleSubmit}
-                modelId={displayModelId}
-                tier={decision?.tier}
-                isManual={isManual}
-                isStreaming={isStreaming}
-            />
-
-            <KeyHints />
-            <StatusBar
-                modelId={displayModelId}
-                isManual={isManual}
-                tier={decision?.tier}
-            />
-        </Box>
+                <KeyHints />
+                <StatusBar
+                    modelId={displayModelId}
+                    isManual={isManual}
+                    tier={decision?.tier}
+                />
+            </Box>
+        </>
     );
+}
+
+/** Sub-task ids are `${planId}_${localId}`, agent ids UUIDs: show what tells them apart. */
+function taskLabel(id: string): string {
+    return id.includes("_") ? id.slice(id.lastIndexOf("_") + 1) : `agent ${id.slice(0, 6)}`;
 }
 
 // Logo printed once before Ink mounts
