@@ -77,15 +77,18 @@ export class Classifier {
     private client: OpenAI;
     private config: RoutingConfig;
     private onUsage: ClassifierUsageCallback | undefined;
+    private upstreamName: (modelId: string) => string;
 
     /**
      * @param onUsage Called with the token usage of each classifier call, so routing
      *   shows up in cost tracking like every other model call.
+     * @param upstreamName The name the gateway knows a configured model by (its `modelName`).
      */
-    constructor(client: OpenAI, config: RoutingConfig, onUsage?: ClassifierUsageCallback) {
+    constructor(client: OpenAI, config: RoutingConfig, onUsage?: ClassifierUsageCallback, upstreamName: (modelId: string) => string = (id) => id) {
         this.client = client;
         this.config = config;
         this.onUsage = onUsage;
+        this.upstreamName = upstreamName;
     }
 
     /**
@@ -144,7 +147,7 @@ export class Classifier {
                 let raw: string;
                 try {
                     const response = await this.client.chat.completions.create({
-                        model: classifierModel,
+                        model: this.upstreamName(classifierModel),
                         messages: [
                             { role: "system", content: systemPrompt },
                             { role: "user", content: userContent },

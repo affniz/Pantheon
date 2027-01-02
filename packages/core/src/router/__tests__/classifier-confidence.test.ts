@@ -113,6 +113,15 @@ describe("Classifier — confidence scoring (v0.8)", () => {
         expect(callArgs.max_tokens).toBeGreaterThanOrEqual(200);
     });
 
+    it("asks for the model by the name the gateway knows, and reports usage under its id", async () => {
+        mockOpenAI.chat.completions.create.mockResolvedValue({ choices: [{ message: { content: "simple" } }], usage: { prompt_tokens: 5, completion_tokens: 1 } });
+        const onUsage = vi.fn(async () => {});
+        const result = await new Classifier(mockOpenAI as any, config, onUsage, (id) => `upstream/${id}`).classify("Rename a variable");
+        expect(mockOpenAI.chat.completions.create.mock.calls[0][0].model).toBe("upstream/model-general");
+        expect(onUsage).toHaveBeenCalledWith("model-general", 5, 1, "Rename a variable");
+        expect(result.selectedModelId).toBe("model-simple");
+    });
+
     it("uses default threshold of 0.6 when not configured", async () => {
         const { confidenceThreshold: _omitted, ...configWithoutThreshold } = config;
         void _omitted;
