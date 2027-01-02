@@ -63,6 +63,22 @@ describe("list_directory tool", () => {
         expect(result).toContain("there are more");
     });
 
+    it("lists the rest when a symlink is broken or a folder cannot be read", async () => {
+        fs.symlinkSync("gone", path.join(tmpDir, "broken"));
+        fs.symlinkSync("loop", path.join(tmpDir, "loop"));
+        fs.writeFileSync(path.join(tmpDir, "real.txt"), "hello");
+        fs.mkdirSync(path.join(tmpDir, "locked"), { mode: 0o000 });
+        try {
+            const result = await listDirectoryTool.execute({ recursive: true }, sandbox);
+            expect(result).toContain("broken (broken link)");
+            expect(result).toContain("loop (broken link)");
+            expect(result).toContain("real.txt (5 B)");
+            expect(result).toContain("locked/");
+        } finally {
+            fs.chmodSync(path.join(tmpDir, "locked"), 0o755);
+        }
+    });
+
     it("returns message for empty directory", async () => {
         const result = await listDirectoryTool.execute({ path: "." }, sandbox);
         expect(result).toMatch(/is empty/);
