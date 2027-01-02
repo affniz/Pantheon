@@ -78,7 +78,11 @@ function runProcess(
                 return;
             }
             const code = (error as NodeJS.ErrnoException).code;
-            if (typeof code === "string" && code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+            if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+                resolve({ stdout: out, stderr: err, exitCode: 1, timedOut: false, outputLimitExceeded: true });
+                return;
+            }
+            if (typeof code === "string") {
                 // ENOENT / EACCES: the binary itself could not be started
                 resolve({ stdout: out, stderr: err, exitCode: 1, timedOut: false, spawnError: error.message });
                 return;
@@ -267,7 +271,7 @@ export interface DockerExecutorOptions {
  *   • an unprivileged user (the server's uid:gid, so files it creates are owned
  *     correctly), no Linux capabilities, no privilege escalation, a read-only root
  *     filesystem with a private /tmp, and memory / CPU / process limits.
- * The container is removed when the command ends; on timeout it is killed
+ * The container is removed when the command ends; when it is cut short it is killed
  * explicitly, because killing the `docker run` client alone leaves it running.
  */
 export class DockerExecutor implements CommandExecutor {
@@ -328,7 +332,7 @@ export class DockerExecutor implements CommandExecutor {
             env: { PATH: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin", ...dockerClientEnv() },
         });
 
-        if (result.timedOut || result.aborted) {
+        if (result.timedOut || result.aborted || result.outputLimitExceeded) {
             // The client was killed; make sure the container goes with it.
             await runProcess(this.exec, this.options.dockerPath, ["kill", name], {
                 timeout: 10_000,
