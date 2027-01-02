@@ -1,6 +1,7 @@
 import { Project, SyntaxKind } from 'ts-morph';
 import type { ParameterDeclaration, SourceFile } from 'ts-morph';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { setImmediate as nextTick } from 'node:timers/promises';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 
@@ -35,7 +36,9 @@ export interface RepoMapOptions {
  * directory, so the agent still knows they exist and can grep or read them.
  *
  * Parsed symbols are cached per file (by modification time and size), so a
- * rebuild re-parses only what changed.
+ * rebuild re-parses only what changed. Parsing makes way for other work every few
+ * milliseconds: the first map of a large project takes seconds, and the server has
+ * other chats to serve meanwhile.
  *
  * Structural/navigational only - NOT semantic RAG.
  */
@@ -43,15 +46,14 @@ export async function buildRepoMap(projectRoot: string, options: RepoMapOptions 
     const maxTokens = Math.max(200, options.maxTokens ?? DEFAULT_REPO_MAP_MAX_TOKENS);
     const root = path.resolve(projectRoot);
 
-    const sourceFiles: string[] = [];
-    collectFiles(root, sourceFiles);
+    const sourceFiles = await findSourceFiles(root);
 
     if (sourceFiles.length === 0) {
         return '(No TypeScript/JavaScript source files found)';
     }
 
-    const entries = symbolsFor(root, sourceFiles);
-    const ranked = rank(root, entries, options.query ?? '');
+    const entries = await symbolsFor(root, sourceFiles);
+    const ranked = await rank(root, entries, options.query ?? '');
 
     const header = (detailed: number) =>
         detailed === sourceFiles.length || detailed === ranked.filter((f) => f.symbols.length > 0).length
@@ -104,7 +106,35 @@ interface CacheEntry {
 /** Per project root: absolute file path → symbols parsed at a given mtime/size. */
 const symbolCache = new Map<string, Map<string, CacheEntry>>();
 
-function symbolsFor(root: string, files: string[]): FileSymbols[] {
+/** Builds under way, by project root. A second one waits, and then finds the work done. */
+const building = new Map<string, Promise<unknown>>();
+
+async function symbolsFor(root: string, files: string[]): Promise<FileSymbols[]> {
+    const previous = building.get(root) ?? Promise.resolve();
+    const build = previous.catch(() => {}).then(() => parseSymbols(root, files));
+    building.set(root, build);
+    try {
+        return await build;
+    } finally {
+        if (building.get(root) === build) building.delete(root);
+    }
+}
+
+/** How long to parse before letting other work run. */
+const SLICE_MS = 15;
+
+/** Returns a function to await between pieces of work; it pauses whenever a slice is used up. */
+function yielding(): () => Promise<void> {
+    let sliceStart = performance.now();
+    return async () => {
+        if (performance.now() - sliceStart < SLICE_MS) return;
+        await nextTick();
+        sliceStart = performance.now();
+    };
+}
+
+async function parseSymbols(root: string, files: string[]): Promise<FileSymbols[]> {
+    const breathe = yielding();
     let cache = symbolCache.get(root);
     if (!cache) {
         cache = new Map();
@@ -114,12 +144,15 @@ function symbolsFor(root: string, files: string[]): FileSymbols[] {
     const stats = new Map<string, fs.Stats>();
     const stale: string[] = [];
     for (const file of files) {
+        await breathe();
         let st: fs.Stats;
         try {
-            st = fs.statSync(file);
+            // Not following symlinks: they may lead out of the project
+            st = fs.lstatSync(file);
         } catch {
             continue;
         }
+        if (!st.isFile()) continue;
         stats.set(file, st);
         const hit = cache.get(file);
         if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) stale.push(file);
@@ -137,6 +170,7 @@ function symbolsFor(root: string, files: string[]): FileSymbols[] {
         // which made interleaving add-then-read about ten times slower.
         const parsed = new Map<string, SourceFile>();
         for (const file of stale) {
+            await breathe();
             try {
                 parsed.set(file, project.addSourceFileAtPath(file));
             } catch {
@@ -144,6 +178,7 @@ function symbolsFor(root: string, files: string[]): FileSymbols[] {
             }
         }
         for (const file of stale) {
+            await breathe();
             let symbols: string[] = [];
             const sf = parsed.get(file);
             try {
@@ -251,17 +286,17 @@ const STOPWORDS = new Set([
     'there', 'here', 'them', 'they', 'then', 'than', 'also', 'just', 'like', 'want', 'need',
 ]);
 
-const TEST_FILE = /(^|\/)(__tests__|tests?)\/|\.(test|spec)\.[jt]sx?$/;
-const ENTRY_POINT = /(^|\/)(index|main|app|server|cli)\.[jt]sx?$/;
+const TEST_FILE = /(^|\/)(__tests__|tests?)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
+const ENTRY_POINT = /(^|\/)(index|main|app|server|cli)\.[cm]?[jt]sx?$/;
 
 function queryTerms(query: string): string[] {
     const words = query.toLowerCase().match(/[a-z][a-z0-9_-]{2,}/g) ?? [];
     return [...new Set(words.filter((w) => !STOPWORDS.has(w)))].slice(0, 20);
 }
 
-function rank(root: string, files: FileSymbols[], query: string): RankedFile[] {
+async function rank(root: string, files: FileSymbols[], query: string): Promise<RankedFile[]> {
     const terms = queryTerms(query);
-    const { uncommitted, recent } = gitActivity(root);
+    const { uncommitted, recent } = await gitActivity(root);
 
     const ranked = files.map((file) => {
         const p = file.relPath.toLowerCase();
@@ -287,29 +322,34 @@ function rank(root: string, files: FileSymbols[], query: string): RankedFile[] {
     return ranked.sort((a, b) => b.score - a.score || a.relPath.localeCompare(b.relPath));
 }
 
+/** Output of a git command, or undefined when it fails: no repository, no git, too slow. */
+function git(root: string, args: string[]): Promise<string | undefined> {
+    return new Promise((resolve) => {
+        execFile(
+            'git', ['-c', 'core.quotePath=false', ...args],
+            { cwd: root, encoding: 'utf-8', timeout: 5000, maxBuffer: 64 * 1024 * 1024 },
+            (error, stdout) => resolve(error ? undefined : stdout),
+        );
+    });
+}
+
 /**
  * Files with uncommitted changes, and files touched by the last 20 commits (with
  * the index of the most recent commit that touched each). Paths relative to
  * `root`. Empty when `root` is not in a git repository.
  */
-function gitActivity(root: string): { uncommitted: Set<string>; recent: Map<string, number> } {
-    const git = (args: string[]): string => {
-        try {
-            return execFileSync('git', args, { cwd: root, encoding: 'utf-8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
-        } catch {
-            return '';
-        }
-    };
-    const lines = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean);
-
-    const uncommitted = new Set([
-        ...lines(git(['diff', '--name-only', '--relative', 'HEAD'])),
-        ...lines(git(['ls-files', '--others', '--exclude-standard'])),
+async function gitActivity(root: string): Promise<{ uncommitted: Set<string>; recent: Map<string, number> }> {
+    const lines = (s = '') => s.split('\n').map((l) => l.trim()).filter(Boolean);
+    const [changed, untracked, log = ''] = await Promise.all([
+        git(root, ['diff', '--name-only', '--relative', 'HEAD']),
+        git(root, ['ls-files', '--others', '--exclude-standard']),
+        git(root, ['log', '-n', '20', '--name-only', '--relative', '--pretty=format:@@commit']),
     ]);
+    const uncommitted = new Set([...lines(changed), ...lines(untracked)]);
 
     const recent = new Map<string, number>();
     let commit = -1;
-    for (const line of git(['log', '-n', '20', '--name-only', '--relative', '--pretty=format:@@commit']).split('\n')) {
+    for (const line of log.split('\n')) {
         const l = line.trim();
         if (l === '@@commit') commit++;
         else if (l && !recent.has(l)) recent.set(l, commit);
@@ -375,6 +415,26 @@ function tokens(text: string): number {
     return Math.ceil(text.length / 4);
 }
 
+const SOURCE_FILE = /\.([cm]?[jt]s|[jt]sx)$/;
+const DECLARATIONS = /\.d\.[cm]?ts$/;
+const isSource = (name: string) => SOURCE_FILE.test(name) && !DECLARATIONS.test(name);
+
+/**
+ * Source files of the project. In a git repository those that git knows or would add, so
+ * that build output and other ignored files do not crowd out the code.
+ */
+async function findSourceFiles(root: string): Promise<string[]> {
+    const listed = await git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+    if (listed === undefined) {
+        const found: string[] = [];
+        collectFiles(root, found);
+        return found;
+    }
+    const files = [...new Set(listed.split('\0'))] // a file in a merge conflict is listed several times
+        .filter((file) => isSource(file) && !file.split('/').some((part) => SKIP_DIRS.has(part)));
+    return files.map((file) => path.join(root, file)).filter((file) => fs.existsSync(file));
+}
+
 function collectFiles(dir: string, out: string[]): void {
     let entries: fs.Dirent[];
     try {
@@ -387,7 +447,7 @@ function collectFiles(dir: string, out: string[]): void {
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
             collectFiles(fullPath, out);
-        } else if (entry.isFile() && /\.(ts|tsx|js|jsx)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+        } else if (entry.isFile() && isSource(entry.name)) {
             out.push(fullPath);
         }
     }
