@@ -84,8 +84,8 @@ function checkDocker(): CheckResult {
     }
 }
 
-async function checkGateway(): Promise<CheckResult> {
-    const gatewayUrl = process.env["LITELLM_BASE_URL"] ?? "http://localhost:4000";
+/** Exported for tests */
+export async function checkGateway(gatewayUrl: string): Promise<CheckResult> {
     const start = Date.now();
     try {
         const res = await fetch(gatewayUrl + "/health/liveliness", { signal: AbortSignal.timeout(5000) });
@@ -134,7 +134,9 @@ async function checkDatabase(): Promise<CheckResult> {
     }
 }
 
-async function checkApiKey(
+/** Exported for tests */
+export async function checkApiKey(
+    { baseUrl: gatewayUrl, masterKey }: { baseUrl: string; masterKey: string },
     envVar: string,
     label: string,
     modelId: string,
@@ -152,8 +154,6 @@ async function checkApiKey(
         };
     }
 
-    const gatewayUrl = process.env["LITELLM_BASE_URL"] ?? "http://localhost:4000";
-    const masterKey = process.env["LITELLM_MASTER_KEY"] ?? "sk-pantheon-local";
     const start = Date.now();
     try {
         const res = await fetch(gatewayUrl + "/chat/completions", {
@@ -198,11 +198,13 @@ export async function doctorCommand(): Promise<void> {
     results.push(checkRipgrep());
     results.push(checkDocker());
     results.push(await checkDatabase());
-    results.push(await checkGateway());
-    // Ping the models the configuration actually routes to, not fixed names
-    const tiers = loadConfig(process.cwd()).routing.tiers;
-    results.push(await checkApiKey("GROQ_API_KEY", "GROQ_API_KEY (routing)", tiers.general, true));
-    results.push(await checkApiKey("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY (coding agents)", tiers.simple, false));
+    // The gateway that Pantheon itself would use, and the models the configuration routes to
+    const config = loadConfig(process.cwd());
+    const { gateway, routing: { tiers } } = config;
+    const upstream = (id: string) => config.models.find((m) => m.id === id)?.modelName ?? id;
+    results.push(await checkGateway(gateway.baseUrl));
+    results.push(await checkApiKey(gateway, "GROQ_API_KEY", "GROQ_API_KEY (routing)", upstream(tiers.general), true));
+    results.push(await checkApiKey(gateway, "DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY (coding agents)", upstream(tiers.simple), false));
 
     if (!caps.anthropicFallbackEnabled && !caps.openaiFallbackEnabled) {
         results.push({
