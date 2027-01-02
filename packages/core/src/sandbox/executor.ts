@@ -143,7 +143,9 @@ function runGroup(
         const child = spawn(bin, args, {
             cwd: options.cwd,
             env: options.env,
-            stdio: ["pipe", "pipe", "pipe"],
+            // No input: with an open pipe, `grep foo` or `cat` without a file would wait for
+            // some until the timeout
+            stdio: ["ignore", "pipe", "pipe"],
             detached: process.platform !== "win32",
         });
         liveGroups.add(child);
