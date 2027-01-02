@@ -74,7 +74,7 @@ The agent uses a ReAct (observe → think → act) loop. Built-in tools:
 | `shell` | destructive | Execute allowlisted shell commands |
 | `grep` | **safe** | Ripgrep-backed codebase search — auto-approved, no permission prompt |
 
-**`edit_file`** is the preferred tool for all file modifications. The agent provides `{ path, targetContent, replacementContent }` to replace an exact substring rather than rewriting the whole file — preventing hallucinated deletions on large files.
+**`edit_file`** is the preferred tool for all file modifications. The agent provides `{ path, targetContent, replacementContent }` to replace an exact substring rather than rewriting the whole file — preventing hallucinated deletions on large files. The substring has to occur exactly once, or the edit is refused; `replaceAll: true` changes every occurrence.
 
 **`grep`** is purpose-built for codebase search. It calls `rg` directly (bypasses the shell allowlist) and is auto-approved on first use — so searching across thousands of files never blocks on a permission prompt. Because it is auto-approved it is strictly confined to the project root: absolute paths, `../` traversal and symlinks that lead outside are refused. Results are reported as `path:line:text` relative to the project root.
 
