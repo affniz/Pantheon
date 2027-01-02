@@ -10,6 +10,7 @@ import {
     ToolRegistry,
     registerBuiltinTools,
     AgentRuntime,
+    TurnFailedError,
     TurnInterruptedError,
     SessionManager,
     SessionSummarizer,
@@ -630,7 +631,7 @@ chatRouter.post("/", async (c) => {
         } catch (err) {
             if (turn.signal.aborted && liveSessionId) {
                 process.stderr.write(`[chat] stopped: client disconnected (session ${liveSessionId})\n`);
-                await saveInterruptedTurn(liveSessionId, err instanceof TurnInterruptedError ? err.messages : []);
+                await saveUnfinishedTurn(liveSessionId, err instanceof TurnInterruptedError ? err.messages : [], "was stopped before it finished");
                 // Not for the client, which is gone, but for observers of the live feed
                 await sendEvent("error", { message: "Stopped: the client disconnected." });
                 return;
@@ -639,9 +640,15 @@ chatRouter.post("/", async (c) => {
             // error (with every fallback LiteLLM tried) goes to the server log.
             process.stderr.write(`[chat] request failed: ${err instanceof Error ? err.message : String(err)}\n`);
             const { message, hint } = describeModelError(err);
+            const done = err instanceof TurnFailedError ? err.messages : [];
+            if (liveSessionId && done.length > 0) {
+                await saveUnfinishedTurn(liveSessionId, done, `ended with an error before it finished: ${message}`);
+            }
             // The message is stored, so the conversation can go on. Except in a new session whose
             // first message is too large: every later request would include it, and fail as well.
-            const resumable = sessionId || permanentFailure(err) !== "too-large";
+            // (Not so once work was done: then tool output made the request too large, and that
+            // is stored shortened.)
+            const resumable = sessionId || done.length > 0 || permanentFailure(err) !== "too-large";
             await sendEvent("error", { message, ...(hint ? { hint } : {}), ...(liveSessionId && resumable ? { sessionId: liveSessionId } : {}) });
         } finally {
             if (unsaved && liveSessionId) {
@@ -683,21 +690,21 @@ chatRouter.post("/respond", async (c) => {
 });
 
 /**
- * Store what a stopped turn had done, so that resuming the session does not start
- * from the belief that nothing happened.
+ * Store what a turn without an answer had done, so that the next message in the session
+ * does not start from the belief that nothing happened.
  */
-async function saveInterruptedTurn(sessionId: string, messages: ChatMessage[]): Promise<void> {
+async function saveUnfinishedTurn(sessionId: string, messages: ChatMessage[], how: string): Promise<void> {
     const sm = isUnsaved(sessionId) ? unsavedChats : new SessionManager();
     const note: ChatMessage = {
         role: "assistant",
-        content: "[This turn was stopped before it finished. Changes already made to files remain in place.]",
+        content: `[This turn ${how}${/[.!?]$/.test(how) ? "" : "."} Changes already made to files remain in place.]`,
         timestamp: new Date(),
     };
     try {
         for (const message of [...messages, note]) await sm.addMessage(sessionId, forStorage(message));
     } catch (e) {
         // e.g. the session was deleted meanwhile
-        process.stderr.write(`[chat] could not store the stopped turn: ${e instanceof Error ? e.message : String(e)}\n`);
+        process.stderr.write(`[chat] could not store the unfinished turn: ${e instanceof Error ? e.message : String(e)}\n`);
     }
 }
 

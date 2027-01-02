@@ -125,7 +125,33 @@ export class TurnInterruptedError extends Error {
     }
 }
 
+/**
+ * Thrown by `run()` when something failed after the turn had done work. Says what failed in
+ * the words of the original error (its `cause`), and carries what was done by then.
+ */
+export class TurnFailedError extends Error {
+    /** Like AgentTurnResult.messages, without a final answer. Every tool call has its result. */
+    readonly messages: ChatMessage[];
+
+    constructor(cause: unknown, messages: ChatMessage[]) {
+        super(cause instanceof Error ? cause.message : String(cause), { cause });
+        this.name = "TurnFailedError";
+        this.messages = messages;
+    }
+}
+
 const NOT_RUN = "Not run: the turn was stopped before this tool call.";
+
+/** `messages` with a result for every tool call, as providers demand of a conversation. */
+function withAllResults(messages: ChatMessage[]): ChatMessage[] {
+    const answered = new Set(messages.map((m) => m.toolCallId));
+    const open = messages.flatMap((m) => m.toolCalls ?? []).filter((call) => !answered.has(call.id));
+    return [
+        ...messages,
+        ...open.map((call): ChatMessage => ({ role: "tool", content: NOT_FINISHED, toolCallId: call.id, timestamp: new Date() })),
+    ];
+}
+const NOT_FINISHED = "No result: the turn failed during or before this tool call.";
 
 export interface AgentTurnResult {
     /** The final assistant text response */
@@ -612,7 +638,8 @@ export class AgentRuntime {
                     if (this.config.agentRole) span.attributes.agentRole = this.config.agentRole;
                     const result = await runFn().catch((err: unknown) => {
                         // Whatever failed after the signal, failed because of it
-                        throw signal?.aborted ? new TurnInterruptedError(signal.reason, transcript) : err;
+                        if (signal?.aborted) throw new TurnInterruptedError(signal.reason, transcript);
+                        throw transcript.length > 0 ? new TurnFailedError(err, withAllResults(transcript)) : err;
                     });
                     span.attributes.iterations = result.iterations;
                     span.attributes.toolCallCount = result.toolCalls.length;
