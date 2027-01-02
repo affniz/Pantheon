@@ -19,7 +19,7 @@ import { ExecutorAgent } from "./executor.js";
 import { CoderAgent } from "./coder.js";
 import { DebuggerAgent } from "./debugger.js";
 import { ReviewerAgent } from "./reviewer.js";
-import { runVerification, type VerificationResult } from "./verifier.js";
+import { ProjectChecks, type VerificationResult } from "./verifier.js";
 import { FileCoordinator } from "../sandbox/file-coordinator.js";
 import type { SpecialistCommon } from "./specialist.js";
 import type { AgentConfig } from "../agent/agent-runtime.js";
@@ -94,8 +94,9 @@ export interface OrchestratorResult {
  *              "code"    → CoderAgent    (deepseek-v4-pro, coding-optimised prompt)
  *              "debug"   → DebuggerAgent (deepseek-v4-pro, debug-optimised prompt)
  *              "general" → ExecutorAgent (deepseek-v4-pro, generic prompt)
- * 4. Verify — compile and run the tests; if this run broke them, a DebuggerAgent
- *             is given the failures and asked to fix them (bounded retries)
+ * 4. Verify — if files were changed: compile and run the tests, with the user's
+ *             approval; if this run broke them, a DebuggerAgent is given the
+ *             failures and asked to fix them (bounded retries)
  * 5. Review — ReviewerAgent synthesizes all results and the verification outcome
  */
 export class Orchestrator {
@@ -146,17 +147,19 @@ export class Orchestrator {
                         ...(this.planningContext(history) ? { context: this.planningContext(history)! } : {}),
                     });
 
-                    // Baseline verification runs while the planner thinks, and finishes
-                    // before any agent touches a file. It tells us whether the project
-                    // was healthy to begin with — without it, pre-existing failures would
-                    // be blamed on (and "fixed" by) this run.
-                    const baselinePromise: Promise<VerificationResult | undefined> = maxFixRounds > 0
-                        ? runVerification(this.config.sandbox).catch(() => undefined)
-                        : Promise.resolve(undefined);
+                    // The project's checks run before the first change, which tells failures
+                    // that were already there from ones this run causes. Waiting for a change
+                    // means that a question about the code runs nothing at all.
+                    const checks = new ProjectChecks(this.config.sandbox, this.config.permissionManager, this.config.signal);
+                    let baseline: VerificationResult | undefined;
+                    if (maxFixRounds > 0) {
+                        files.beforeFirstWrite = async () => {
+                            baseline = await checks.run().catch(() => undefined);
+                            this.config.signal?.throwIfAborted();
+                        };
+                    }
 
-                    const [plan, baseline] = await Promise.all([planner.plan(prompt), baselinePromise]);
-                    const baselineFailing = baseline !== undefined && baseline.ran && !baseline.passed;
-                    span.attributes.baselineFailing = baselineFailing;
+                    const plan = await planner.plan(prompt);
 
                     this.emit({ type: "plan_created", plan });
                     this.emit({
@@ -202,14 +205,19 @@ export class Orchestrator {
 
                     // ── 4. Verify, and fix what this run broke ───────
                     this.config.signal?.throwIfAborted();
-                    let verification = await runVerification(this.config.sandbox);
-                    this.emitVerification(0, verification, baselineFailing);
+                    const baselineFailing = failed(baseline);
+                    span.attributes.baselineFailing = baselineFailing;
+                    let verification = NOTHING_TO_CHECK;
+                    if (files.hasWrites) {
+                        verification = await checks.run();
+                        this.config.signal?.throwIfAborted();
+                        this.emitVerification(0, verification, baselineFailing);
+                    }
 
                     let fixRounds = 0;
                     while (
                         !verification.passed &&
                         !baselineFailing &&        // do not "fix" failures that were already there
-                        files.hasWrites &&         // nor failures this run cannot have caused
                         fixRounds < maxFixRounds
                     ) {
                         this.config.signal?.throwIfAborted();
@@ -218,7 +226,7 @@ export class Orchestrator {
                         completedTasks.push(fixTask);
                         files.endPhase();
 
-                        verification = await runVerification(this.config.sandbox);
+                        verification = await checks.run();
                         this.emitVerification(fixRounds, verification, false);
                     }
                     span.attributes.fixRounds = fixRounds;
@@ -233,7 +241,6 @@ export class Orchestrator {
                         reviewerModelId: this.config.reviewerModelId,
                         sessionId: this.config.sessionId,
                         parentAgentId: orchestratorAgentId,
-                        sandbox: this.config.sandbox,
                         ...(onText
                             ? {
                                 onText: (delta: string) => {
@@ -488,6 +495,7 @@ export class Orchestrator {
             type: "verification",
             round,
             passed: verification.passed,
+            ...(verification.ran ? {} : { ran: false }),
             summary: verification.notes.join("; "),
             ...(baselineFailing ? { baselineFailing: true } : {}),
         });
@@ -610,6 +618,14 @@ export class Orchestrator {
             // Events must never crash the orchestration
         }
     }
+}
+
+/** Outcome for a run that changed no files: there is nothing it can have broken. */
+const NOTHING_TO_CHECK: VerificationResult = { passed: true, ran: false, notes: [], failures: "" };
+
+/** A function, because the compiler does not see that the baseline is set by a callback. */
+function failed(result: VerificationResult | undefined): boolean {
+    return result !== undefined && result.ran && !result.passed;
 }
 
 /** Characters of earlier conversation passed on; it goes to every agent of a run. */

@@ -21,7 +21,7 @@ vi.mock("../../db/client.js", async (importOriginal) => {
 
 const { Orchestrator } = await import("../orchestrator.js");
 const { Sandbox } = await import("../../sandbox/sandbox.js");
-const { PermissionManager } = await import("../../sandbox/permission-manager.js");
+const { PermissionManager, PermissionUnansweredError } = await import("../../sandbox/permission-manager.js");
 const { ToolRegistry } = await import("../../tools/tool-registry.js");
 const { SessionManager } = await import("../../session/session-manager.js");
 const { OrchestrationStore } = await import("../store.js");
@@ -101,7 +101,10 @@ describe("Orchestrator.run", () => {
         _testDb = createTestDb();
         sessionId = await new SessionManager(_testDb).create("orchestrated");
         dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orch-run-")));
-        fs.writeFileSync(path.join(dir, "tsconfig.json"), "{}"); // so verification has something to check
+        // So that verification has something to check: a project with TypeScript installed
+        fs.writeFileSync(path.join(dir, "tsconfig.json"), "{}");
+        fs.mkdirSync(path.join(dir, "node_modules", ".bin"), { recursive: true });
+        fs.writeFileSync(path.join(dir, "node_modules", ".bin", "tsc"), "");
         events = [];
     });
     afterEach(() => {
@@ -141,7 +144,7 @@ describe("Orchestrator.run", () => {
 
     it("plans, runs the sub-tasks, verifies, reviews — and reports each stage", async () => {
         const { orchestrator, seen } = build(
-            { plan: [{ id: "t1", title: "Write module" }, { id: "t2", title: "Write tests" }], review: "Both parts are done." },
+            { plan: [{ id: "t1", title: "Write module" }, { id: "t2", title: "Write tests" }], tasks: { "Write module": { calls: [write("c1", "mod.ts")] } }, review: "Both parts are done." },
             ["pass"],
         );
         const result = await orchestrator.run("add a module with tests", [{ role: "user", content: "add a module with tests" }]);
@@ -246,14 +249,64 @@ describe("Orchestrator.run", () => {
     });
 
     it("does not start a fix when the run changed no files", async () => {
-        const { orchestrator, seen } = build(
+        const asked = vi.fn(async () => "allow_once" as const);
+        const { orchestrator, seen, verificationRuns } = build(
             { plan: [{ id: "t1", title: "Research only", taskRole: "general" }] },
-            ["pass", "fail"], // flaky project: passes at baseline, fails later, but nothing was written
+            ["fail"],
+            { permissionManager: new PermissionManager(asked) },
         );
         const result = await orchestrator.run("look into it", []);
         expect(result.fixRounds).toBe(0);
         expect(seen.some((s) => s.title?.startsWith("Fix verification"))).toBe(false);
-        expect(result.reviewApproved).toBe(false);
+        expect(result.reviewApproved).toBe(true);
+        // Nothing of the project ran, and nobody was bothered about it
+        expect(verificationRuns).not.toHaveBeenCalled();
+        expect(asked).not.toHaveBeenCalled();
+        expect(types()).not.toContain("verification");
+    });
+
+    describe("asking before the project's checks run", () => {
+        /** One task that breaks the types; answers each approval with `answer`. */
+        function breaking(answer: (args: Record<string, unknown>) => Promise<"allow_once" | "deny">) {
+            const asked: Array<Record<string, unknown>> = [];
+            const onDisk: boolean[] = [];
+            const built = build(
+                { plan: [{ id: "t1", title: "Break it" }], tasks: { "Break it": { calls: [write("c1", "a.ts"), write("c2", "b.ts")] }, __fix__: { calls: [write("c3", "a.ts", "fixed\n")] } } },
+                ["pass", "fail", "pass"],
+                {
+                    permissionManager: new PermissionManager(async (_tool, args) => {
+                        if (!("purpose" in args)) return "allow_once"; // the writes themselves
+                        asked.push(args);
+                        onDisk.push(fs.existsSync(path.join(dir, "a.ts")));
+                        return answer(args);
+                    }),
+                },
+            );
+            return { ...built, asked, onDisk };
+        }
+
+        it("asks once, before the first change, and says what would run", async () => {
+            const { orchestrator, asked, onDisk, verificationRuns } = breaking(async () => "allow_once");
+            const result = await orchestrator.run("x", []);
+            expect(asked).toEqual([{ command: "./node_modules/.bin/tsc --noEmit", purpose: expect.stringContaining("before and after the changes") }]);
+            expect(onDisk).toEqual([false]);
+            expect(verificationRuns).toHaveBeenCalledTimes(3);
+            expect(result.fixRounds).toBe(1);
+        });
+
+        it.each([
+            ["refused", async () => "deny" as const, "the user did not approve"],
+            ["unanswered", async () => { throw new PermissionUnansweredError(60); }, "nobody answered"],
+        ])("when %s, makes the change, runs nothing and says so", async (_what, answer, reason) => {
+            const { orchestrator, asked, seen, verificationRuns } = breaking(answer);
+            const result = await orchestrator.run("x", []);
+            expect(asked).toHaveLength(1);
+            expect(verificationRuns).not.toHaveBeenCalled();
+            expect(fs.existsSync(path.join(dir, "b.ts"))).toBe(true);
+            expect(result.fixRounds).toBe(0);
+            expect(verifications()).toEqual([{ type: "verification", round: 0, passed: true, ran: false, summary: expect.stringContaining(reason) }]);
+            expect(seen.find((s) => s.kind === "reviewer")!.messages.at(-1)!.content).toContain(reason);
+        });
     });
 
     it("maxFixRounds: 0 skips the baseline run and never fixes", async () => {

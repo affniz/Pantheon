@@ -17,6 +17,12 @@ export class FileCoordinator {
     private writers = new Map<string, string>();
     /** Every file written during the whole run, with its most recent writer. */
     private touched = new Map<string, string>();
+    /**
+     * Runs once, when the first write is about to happen. Every write waits for it, and
+     * none happens if it fails.
+     */
+    beforeFirstWrite: (() => Promise<void>) | undefined;
+    private beforeFirst: Promise<void> | undefined;
 
     /**
      * Run `write` with exclusive access to `filePath`.
@@ -24,6 +30,8 @@ export class FileCoordinator {
      * @throws when `mode` is "create" and another agent already wrote the file in this run.
      */
     async withWrite<T>(filePath: string, agentId: string, mode: "create" | "edit", write: () => T | Promise<T>): Promise<T> {
+        if (this.beforeFirstWrite) await (this.beforeFirst ??= this.beforeFirstWrite());
+
         const previous = this.queues.get(filePath) ?? Promise.resolve();
 
         const run = previous.catch(() => undefined).then(async () => {

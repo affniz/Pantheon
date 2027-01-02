@@ -294,7 +294,9 @@ export function ChatApp({ modelId: initialModelId, noTools = false, resume, noSa
                     case "verification": {
                         const d = evt.data;
                         const label = d.round === 0 ? "Verification" : `Verification after fix ${d.round}`;
-                        const outcome = d.passed
+                        const outcome = d.ran === false
+                            ? `not run (${d.summary})`
+                            : d.passed
                             ? "✓ passed"
                             : d.baselineFailing
                                 ? "✗ failing (already failing before this request)"

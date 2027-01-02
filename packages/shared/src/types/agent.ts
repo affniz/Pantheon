@@ -63,5 +63,5 @@ export type OrchestrationEvent =
      * rounds ≥ 1 follow a fix attempt. `baselineFailing` means the project was
      * already failing before the run, so no fix is attempted.
      */
-    | { type: "verification"; round: number; passed: boolean; summary: string; baselineFailing?: boolean }
+    | { type: "verification"; round: number; passed: boolean; /** false: nothing was checked, `summary` says why */ ran?: boolean; summary: string; baselineFailing?: boolean }
     | { type: "orchestration_done"; planId: string; finalResponse: string };
