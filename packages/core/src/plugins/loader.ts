@@ -156,7 +156,7 @@ export async function discoverPlugins(pluginsDir: string, sandbox: Sandbox): Pro
 
     // All at once: MCP servers take a while to start, and do not depend on each other
     const plugins = await Promise.all(entries.map(async (entry): Promise<LoadedPlugin | undefined> => {
-        if (!entry.isDirectory()) return undefined;
+        if (!entry.isDirectory() || entry.name.startsWith(STAGING_PREFIX)) return undefined;
         const pluginDir = path.join(pluginsDir, entry.name);
         const manifestPath = path.join(pluginDir, MANIFEST_FILENAME);
         if (!fs.existsSync(manifestPath)) return undefined;
@@ -186,98 +186,105 @@ export async function discoverPlugins(pluginsDir: string, sandbox: Sandbox): Pro
     return plugins.filter((plugin) => plugin !== undefined);
 }
 
+/** Prefix of a copy in progress. Plugins are discovered by their manifest, but not in these. */
+const STAGING_PREFIX = ".installing-";
+
 /**
  * Install a plugin from an npm package name or local directory path.
- * - Local paths (starting with . or /) are copied/symlinked into the plugins dir
- * - npm package names are installed via `npm pack` then extracted
+ * - Local paths (starting with . or /) are copied into the plugins dir
+ * - npm packages are fetched with `npm pack`, and their dependencies installed
+ *
+ * An installed version is replaced only once the new one is complete.
  */
 export async function installPlugin(source: string, pluginsDir: string): Promise<string> {
     fs.mkdirSync(pluginsDir, { recursive: true });
+    const staging = fs.mkdtempSync(path.join(pluginsDir, STAGING_PREFIX));
+    try {
+        const isLocalPath = source.startsWith(".") || source.startsWith("/") || source.startsWith("~");
+        const manifest = isLocalPath ? copyLocalPlugin(source, staging) : await fetchNpmPlugin(source, staging);
 
-    const isLocalPath = source.startsWith(".") || source.startsWith("/") || source.startsWith("~");
+        const previous = installedDirectories(manifest.name, pluginsDir);
+        let target = path.join(pluginsDir, manifest.name.replace(/[@/]/g, "").replace(/[^a-z0-9-_.]/gi, "-"));
+        // Node keeps every module it has loaded, by path. Only under a new path does a running
+        // server load the new version's code, and that of the files it imports.
+        if (fs.existsSync(target) || previous.length > 0) target += `-${Date.now().toString(36)}`;
+        fs.renameSync(staging, target);
 
-    const installed = await (isLocalPath ? installLocalPlugin(source, pluginsDir) : installNpmPlugin(source, pluginsDir));
-    // A reinstall: let the next use start the new version's server
-    await mcpConnections.close(path.resolve(installed));
-    return installed;
+        for (const directory of previous) {
+            // The next use starts the new version's server
+            await mcpConnections.close(path.resolve(directory));
+            fs.rmSync(directory, { recursive: true, force: true });
+        }
+        process.stderr.write(`[plugins] Installed "${manifest.name}" v${manifest.version} from ${isLocalPath ? "local path " + source : "npm"}\n`);
+        return target;
+    } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+    }
 }
 
-async function installLocalPlugin(sourcePath: string, pluginsDir: string): Promise<string> {
-    const resolvedSource = path.resolve(sourcePath.replace(/^~/, os.homedir()));
+function readManifest(directory: string, described: string): PluginManifest {
+    const manifestPath = path.join(directory, MANIFEST_FILENAME);
+    if (!fs.existsSync(manifestPath)) throw new Error(`No ${MANIFEST_FILENAME} found in ${described}`);
+    return parseManifest(JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as unknown);
+}
 
+/** Where a plugin is installed: one directory, unless something went wrong earlier. */
+function installedDirectories(pluginName: string, pluginsDir: string): string[] {
+    return fs.readdirSync(pluginsDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith(STAGING_PREFIX))
+        .map((entry) => path.join(pluginsDir, entry.name))
+        .filter((directory) => {
+            try {
+                const manifest = JSON.parse(fs.readFileSync(path.join(directory, MANIFEST_FILENAME), "utf-8")) as Partial<PluginManifest>;
+                return manifest.name === pluginName;
+            } catch {
+                return false; // no manifest, or not a readable one
+            }
+        });
+}
+
+function copyLocalPlugin(sourcePath: string, staging: string): PluginManifest {
+    const resolvedSource = path.resolve(sourcePath.replace(/^~/, os.homedir()));
     if (!fs.existsSync(resolvedSource)) {
         throw new Error(`Plugin directory not found: ${resolvedSource}`);
     }
-
-    const manifestPath = path.join(resolvedSource, MANIFEST_FILENAME);
-    if (!fs.existsSync(manifestPath)) {
-        throw new Error(`No ${MANIFEST_FILENAME} found in ${resolvedSource}`);
-    }
-
-    // Read the manifest to get the plugin name
-    const raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as unknown;
-    const manifest = parseManifest(raw);
-
-    // Create a directory name from the plugin name (sanitize)
-    const dirName = manifest.name.replace(/[@/]/g, "").replace(/[^a-z0-9-_.]/gi, "-");
-    const targetDir = path.join(pluginsDir, dirName);
-
-    if (fs.existsSync(targetDir)) {
-        // Remove existing install
-        fs.rmSync(targetDir, { recursive: true, force: true });
-    }
-
-    // Copy plugin directory to plugins dir
-    fs.cpSync(resolvedSource, targetDir, { recursive: true });
-    process.stderr.write(`[plugins] Installed "${manifest.name}" from local path ${resolvedSource}\n`);
-    return targetDir;
+    const manifest = readManifest(resolvedSource, resolvedSource);
+    fs.cpSync(resolvedSource, staging, { recursive: true });
+    return manifest;
 }
 
-async function installNpmPlugin(packageName: string, pluginsDir: string): Promise<string> {
-    // Use child_process to run npm pack
+async function fetchNpmPlugin(packageName: string, staging: string): Promise<PluginManifest> {
     const { execFileSync } = await import("node:child_process");
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pantheon-plugin-"));
-
     try {
         // Pack the npm package into a tarball
         execFileSync("npm", ["pack", packageName, "--pack-destination", tmpDir], {
             stdio: ["ignore", "pipe", "pipe"],
         });
-
-        // Find the tarball
-        const tarballs = fs.readdirSync(tmpDir).filter((f) => f.endsWith(".tgz"));
-        if (tarballs.length === 0) {
+        const tarball = fs.readdirSync(tmpDir).find((f) => f.endsWith(".tgz"));
+        if (!tarball) {
             throw new Error(`npm pack produced no tarball for ${packageName}`);
         }
-        const tarball = path.join(tmpDir, tarballs[0]!);
-
-        // Extract to a temp directory, then move to plugins dir
         const extractDir = path.join(tmpDir, "extracted");
         fs.mkdirSync(extractDir);
-        execFileSync("tar", ["-xzf", tarball, "-C", extractDir]);
+        execFileSync("tar", ["-xzf", path.join(tmpDir, tarball), "-C", extractDir]);
 
         // npm pack creates a "package" subdirectory
         const packageDir = path.join(extractDir, "package");
         const sourceDir = fs.existsSync(packageDir) ? packageDir : extractDir;
+        const manifest = readManifest(sourceDir, `npm package ${packageName}`);
+        fs.cpSync(sourceDir, staging, { recursive: true });
 
-        const manifestPath = path.join(sourceDir, MANIFEST_FILENAME);
-        if (!fs.existsSync(manifestPath)) {
-            throw new Error(`No ${MANIFEST_FILENAME} found in npm package ${packageName}`);
+        const pkgPath = path.join(staging, "package.json");
+        const pkg = fs.existsSync(pkgPath) ? (JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as { dependencies?: Record<string, string> }) : {};
+        if (Object.keys(pkg.dependencies ?? {}).length > 0) {
+            // Without install scripts: fetching a plugin should not run code of its dependencies
+            execFileSync("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock"], {
+                cwd: staging,
+                stdio: ["ignore", "pipe", "pipe"],
+            });
         }
-
-        const raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as unknown;
-        const manifest = parseManifest(raw);
-
-        const dirName = manifest.name.replace(/[@/]/g, "").replace(/[^a-z0-9-_.]/gi, "-");
-        const targetDir = path.join(pluginsDir, dirName);
-
-        if (fs.existsSync(targetDir)) {
-            fs.rmSync(targetDir, { recursive: true, force: true });
-        }
-
-        fs.cpSync(sourceDir, targetDir, { recursive: true });
-        process.stderr.write(`[plugins] Installed "${manifest.name}" from npm\n`);
-        return targetDir;
+        return manifest;
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -288,28 +295,11 @@ export function uninstallPlugin(pluginName: string, pluginsDir: string): void {
     if (!fs.existsSync(pluginsDir)) {
         throw new Error(`Plugins directory does not exist: ${pluginsDir}`);
     }
-
-    const entries = fs.readdirSync(pluginsDir, { withFileTypes: true });
-
-    for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const manifestPath = path.join(pluginsDir, entry.name, MANIFEST_FILENAME);
-        if (!fs.existsSync(manifestPath)) continue;
-
-        try {
-            const raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as unknown;
-            const manifest = raw as Partial<PluginManifest>;
-            if (manifest.name === pluginName) {
-                const pluginDir = path.join(pluginsDir, entry.name);
-                void mcpConnections.close(path.resolve(pluginDir));
-                fs.rmSync(pluginDir, { recursive: true, force: true });
-                process.stderr.write(`[plugins] Uninstalled "${pluginName}"\n`);
-                return;
-            }
-        } catch {
-            // skip unreadable manifests
-        }
+    const directories = installedDirectories(pluginName, pluginsDir);
+    if (directories.length === 0) throw new Error(`Plugin "${pluginName}" not found in ${pluginsDir}`);
+    for (const directory of directories) {
+        void mcpConnections.close(path.resolve(directory));
+        fs.rmSync(directory, { recursive: true, force: true });
     }
-
-    throw new Error(`Plugin "${pluginName}" not found in ${pluginsDir}`);
+    process.stderr.write(`[plugins] Uninstalled "${pluginName}"\n`);
 }

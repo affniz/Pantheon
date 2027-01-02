@@ -170,7 +170,7 @@ pantheon plugins info @pantheon-plugins/github
 pantheon plugins remove @pantheon-plugins/web-search
 ```
 
-Once installed, plugin tools are automatically available to all agents during `pantheon chat`, named after the plugin (`github_issue_write`). A plugin's MCP server is started on first use and kept running until the Pantheon server stops. It gets the variables its manifest lists, and none of Pantheon's other API keys or secrets. If a plugin does not connect, `pantheon plugins list` says why. Plugin tool calls are flagged with `🔌 plugin-name` in the TUI.
+Once installed, plugin tools are automatically available to all agents during `pantheon chat`, named after the plugin (`github_issue_write`). A plugin's MCP server is started on first use and kept running until the Pantheon server stops. It gets the variables its manifest lists, and none of Pantheon's other API keys or secrets. If a plugin does not connect, `pantheon plugins list` says why. Installing a plugin again replaces it, and takes effect with the next message. For a plugin from npm its dependencies are installed too, without running their install scripts. Plugin tool calls are flagged with `🔌 plugin-name` in the TUI.
 
 Bundled example plugins: **GitHub** ([`github-mcp-server`](https://github.com/github/github-mcp-server), run with Docker), **Web Search** (Tavily + Brave Search), **Jira** ([`mcp-atlassian`](https://github.com/sooperset/mcp-atlassian), run with `uvx`).
 
