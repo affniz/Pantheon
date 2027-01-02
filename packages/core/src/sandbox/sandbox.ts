@@ -437,6 +437,10 @@ export class Sandbox {
      * Throws if the resolved path escapes the jail.
      */
     resolvePath(inputPath: string): string {
+        return this.resolveInJail(inputPath, 0);
+    }
+
+    private resolveInJail(inputPath: string, linksFollowed: number): string {
         // Resolve relative to project root
         const resolved = path.resolve(this.projectRoot, inputPath);
 
@@ -450,6 +454,15 @@ export class Sandbox {
         // For non-existing paths (e.g., about to create a file),
         // verify the resolved path itself is within the jail
         this._assertWithinJail(resolved, inputPath);
+
+        // A symlink whose target does not exist counts as non-existing too, and writing to
+        // it creates the target. So it is the target that has to be inside.
+        for (let p = resolved; p !== this.projectRoot; p = path.dirname(p)) {
+            if (!fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink() || fs.existsSync(p)) continue;
+            if (linksFollowed >= 40) throw new Error(`Path "${inputPath}" goes through too many symbolic links. Access denied.`);
+            const target = path.resolve(fs.realpathSync(path.dirname(p)), fs.readlinkSync(p), path.relative(p, resolved));
+            return this.resolveInJail(target, linksFollowed + 1);
+        }
 
         // Walk every existing ancestor segment to catch multi-hop symlink escapes.
         let ancestor = path.dirname(resolved);
