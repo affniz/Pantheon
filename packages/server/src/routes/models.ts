@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { ModelRegistry } from "@pantheon/core";
+import { expectTypes, jsonObject } from "./params.js";
 
 export const modelsRouter = new Hono();
 
@@ -13,7 +14,8 @@ modelsRouter.get("/", (c) => {
 
 /** PUT /api/models/default — set the default model */
 modelsRouter.put("/default", async (c) => {
-    const body = await c.req.json<{ id: string }>();
+    const body = await jsonObject<{ id?: string }>(c);
+    expectTypes(body, { id: "string" });
     const { id } = body;
     if (!id) return c.json({ error: "Model ID is required" }, 400);
 

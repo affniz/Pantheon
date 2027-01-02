@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import * as Sentry from "@sentry/node";
 import { initSentry, sentryMiddleware } from "./middleware/sentry.js";
 import { globalRateLimiter, llmRateLimiter } from "./middleware/rate-limiter.js";
@@ -50,6 +51,8 @@ export const injectWebSocket = registerWebSocket(app);
 
 // ── Global error handler ─────────────────────────────────────────────────────
 app.onError((err, c) => {
+    // Not a fault of the server: the request was refused
+    if (err instanceof HTTPException && err.status < 500) return c.json({ error: err.message }, err.status);
     if (process.env["SENTRY_DSN"]) Sentry.captureException(err);
     process.stderr.write(`[server] unhandled error: ${err.message}\n`);
     return c.json({ error: err.message || "Internal server error" }, 500);
