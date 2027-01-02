@@ -88,11 +88,15 @@ export class SessionSummarizer extends DbStore {
     /**
      * Restricts a query on `sessions` to those `userId` may recall: their own, and
      * ownerless ones from before auth was enabled — the same rule as
-     * SessionManager.isAccessibleBy and semantic memory. No user = no restriction.
+     * SessionManager.isAccessibleBy and semantic memory. No user = everybody's.
+     * Archived sessions are left out: archiving one means that it should not come up again.
      */
     private visibleTo(userId: string | undefined) {
         const { sessions } = this.t;
-        return userId ? or(eq(sessions.userId, userId), isNull(sessions.userId)) : undefined;
+        return and(
+            eq(sessions.isArchived, false),
+            userId ? or(eq(sessions.userId, userId), isNull(sessions.userId)) : undefined,
+        );
     }
 
     /** @param userId Only summaries of sessions this user may recall. */

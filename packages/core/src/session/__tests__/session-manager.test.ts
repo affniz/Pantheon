@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { BACKENDS, useBackend } from '../../db/__tests__/backends.js';
 import { SessionManager } from '../session-manager.js';
+import { CostTracker } from '../../cost/tracker.js';
+import { TraceStore } from '../../tracing/store.js';
+import { tablesFor } from '../../db/client.js';
 import type { ChatMessage } from '@pantheon/shared';
 
 describe.each(BACKENDS)('SessionManager [$name]', (backend) => {
@@ -25,6 +28,21 @@ describe.each(BACKENDS)('SessionManager [$name]', (backend) => {
         expect(session?.id).toBe(sessionId);
         expect(session?.title).toBe('test-session');
         expect(session?.isArchived).toBe(false);
+    });
+
+    it('delete also removes what usage records and traces quote, and keeps the costs', async () => {
+        const db = getDb();
+        const { spans } = tablesFor(db);
+        const [gone, kept] = [await manager.create('gone'), await manager.create('kept')];
+        for (const sessionId of [gone, kept]) {
+            await new CostTracker(db).record({ sessionId, timestamp: 't', modelId: 'm', inputTokens: 5, outputTokens: 1, costUsd: 2, promptPreview: 'the secret plan' });
+            await db.insert(spans).values({ id: 'span-' + sessionId, traceId: 't', sessionId, name: 'tool.shell', kind: 'tool', startTime: 1, endTime: 2, durationMs: 1, status: 'ok', attributes: '{"args":"secret"}', createdAt: 1 });
+        }
+        await manager.delete(gone);
+
+        expect((await new TraceStore(db).getSpans('t')).map((s) => s.sessionId)).toEqual([kept]);
+        expect((await new CostTracker(db).getRecent()).map((r) => r.promptPreview)).toEqual(['the secret plan', '']);
+        expect(await new CostTracker(db).getSummary()).toMatchObject({ totalCalls: 2, totalCostUsd: 4 });
     });
 
     it('list puts the session used last first, not the one created last', async () => {

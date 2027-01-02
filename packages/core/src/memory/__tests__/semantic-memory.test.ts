@@ -71,6 +71,14 @@ describe.each(VARIANTS)("semantic memory [$name]", ({ backend, pgvector }) => {
         expect(embedder.calls.flat().join(" ")).not.toContain("tool output");
     });
 
+    it("does not recall archived sessions", async () => {
+        const id = await session("old plans", [["user", "How should I configure connection pooling for PostgreSQL?"]]);
+        await memory.indexSession(id);
+        expect(await memory.search("connection pooling for PostgreSQL")).toHaveLength(1);
+        await sessions.archive(id);
+        expect(await memory.search("connection pooling for PostgreSQL")).toEqual([]);
+    });
+
     it("is incremental and idempotent — only new messages are embedded", async () => {
         const id = await session("s", [["user", "first message about database indexes"]]);
         expect(await memory.indexSession(id)).toBe(1);
