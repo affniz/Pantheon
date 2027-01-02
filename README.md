@@ -415,6 +415,8 @@ pantheon ab comparison <id>       # show control vs. variant analytics (latency 
 pantheon auth status              # server auth mode and who you are signed in as
 pantheon auth login               # browser sign-in (GitHub/Google); saves an API token
 pantheon auth logout              # revoke and forget the saved token
+pantheon auth users               # who has an account (run on the server's machine)
+pantheon auth users remove <email> # remove a user with their tokens and sessions
 pantheon auth token create        # mint a token directly in the database (no OAuth needed)
 pantheon auth token list          # your tokens
 pantheon auth token revoke <id>   # revoke one

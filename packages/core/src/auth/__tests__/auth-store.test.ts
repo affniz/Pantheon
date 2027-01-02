@@ -29,6 +29,26 @@ describe.each(BACKENDS)("AuthStore [$name]", (backend) => {
             expect((await auth.listUsers()).map((u) => u.email).sort()).toEqual(["alice@example.com", "bob@example.com"]);
         });
 
+        it("removing a user takes their tokens and sessions along, and nobody else's", async () => {
+            const [owner, member] = [await auth.upsertUser(alice), await auth.upsertUser(bob)];
+            const sessions = new SessionManager(getDb());
+            const [hers, his] = [await sessions.create("hers", owner.id), await sessions.create("his", member.id)];
+            const { token } = await auth.createToken(member.id, "laptop");
+            expect(await auth.countSessions(member.id)).toBe(1);
+
+            await auth.removeUser(member.id);
+            expect(await auth.verifyToken(token)).toBeUndefined();
+            expect(await auth.getUser(member.id)).toBeUndefined();
+            expect(await sessions.exists(his)).toBe(false);
+            expect(await sessions.exists(hers)).toBe(true);
+        });
+
+        it("does not remove the only owner", async () => {
+            const owner = await auth.upsertUser(alice);
+            await expect(auth.removeUser(owner.id)).rejects.toThrow("is the owner of this instance");
+            expect(await auth.countUsers()).toBe(1);
+        });
+
         it("normalises e-mail case and whitespace", async () => {
             const user = await auth.upsertUser({ ...alice, email: "  Alice@Example.COM " });
             expect(user.email).toBe("alice@example.com");

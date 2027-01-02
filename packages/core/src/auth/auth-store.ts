@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { and, asc, count, eq } from "drizzle-orm";
 import { DbStore } from "../db/store.js";
+import { SessionManager } from "../session/session-manager.js";
 
 export type UserRole = "owner" | "member";
 export type AuthProvider = "github" | "google" | "local";
@@ -85,6 +86,33 @@ export class AuthStore extends DbStore {
     async listUsers(): Promise<User[]> {
         const { users } = this.t;
         return (await this.db.select().from(users).orderBy(asc(users.createdAt), asc(users.id))).map(toUser);
+    }
+
+    /** How many sessions belong to a user. */
+    async countSessions(userId: string): Promise<number> {
+        const { sessions } = this.t;
+        const [row] = await this.db.select({ n: count() }).from(sessions).where(eq(sessions.userId, userId));
+        return Number(row?.n ?? 0);
+    }
+
+    /**
+     * Remove a user with their tokens and sessions. They are signed out at once, as every
+     * request looks the user up. The sessions have to go too: without an owner, everybody
+     * could read them.
+     * @throws when it is the only owner, since nobody could take their place
+     */
+    async removeUser(userId: string): Promise<void> {
+        const { users, sessions } = this.t;
+        const user = await this.getUser(userId);
+        if (!user) return;
+        if (user.role === "owner" && (await this.listUsers()).filter((u) => u.role === "owner").length === 1) {
+            throw new Error(`${user.email} is the owner of this instance and cannot be removed.`);
+        }
+        const manager = new SessionManager(this.db);
+        for (const { id } of await this.db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, userId))) {
+            await manager.delete(id);
+        }
+        await this.db.delete(users).where(eq(users.id, userId));
     }
 
     /**

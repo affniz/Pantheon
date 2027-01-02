@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import http from "node:http";
 import os from "node:os";
+import readline from "node:readline";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { AuthStore, initDb, closeDb } from "@pantheon/core";
@@ -288,6 +289,54 @@ export async function authTokenCreate(opts: { name?: string; email?: string; exp
                 console.log(dim(`  Saved for ${server} in ${credentialsPath()}`));
             }
             console.log("");
+        } finally {
+            await closeDb();
+        }
+    } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+    }
+}
+
+/** pantheon auth users — like `token create`, works on the database, on the server's machine. */
+export async function authUsersList(): Promise<void> {
+    try {
+        await initDb();
+        try {
+            const users = await new AuthStore().listUsers();
+            if (users.length === 0) return void console.log(dim("\n  Nobody has signed in yet.\n"));
+            console.log("");
+            for (const user of users) {
+                console.log(`  ${accent(user.email.padEnd(40))} ${user.role.padEnd(8)} ${dim(`last signed in ${user.lastLoginAt?.slice(0, 10) ?? "never"}`)}`);
+            }
+            console.log("");
+        } finally {
+            await closeDb();
+        }
+    } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+    }
+}
+
+/** pantheon auth users remove <email> [--yes] */
+export async function authUsersRemove(email: string, opts: { yes?: boolean }): Promise<void> {
+    try {
+        await initDb();
+        try {
+            const store = new AuthStore();
+            const user = await store.getUserByEmail(email);
+            if (!user) throw new Error(`There is no user ${email}. See \`pantheon auth users\`.`);
+
+            const sessions = await store.countSessions(user.id);
+            if (!opts.yes) {
+                const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+                const answer = await new Promise<string>((resolve) => rl.question(
+                    chalk.yellow(`  Permanently remove ${user.email}, their API tokens and ${sessions} session${sessions === 1 ? "" : "s"}? [y/N] `), resolve));
+                rl.close();
+                if (answer.trim().toLowerCase() !== "y") return void console.log(dim("  Cancelled."));
+            }
+            await store.removeUser(user.id);
+            console.log(chalk.green(`  ✓ Removed ${user.email}.`));
+            console.log(dim("  To keep them from signing in again, take the address out of auth.allowedEmails / PANTHEON_ALLOWED_EMAILS."));
         } finally {
             await closeDb();
         }

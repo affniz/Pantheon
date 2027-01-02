@@ -18,7 +18,7 @@ import { doctorCommand } from "./commands/doctor.js";
 import { dbStatus, dbMigrate } from "./commands/db.js";
 import { evalCommand } from "./commands/eval.js";
 import { memoryStatus, memorySearch, memoryReindex, memoryClear } from "./commands/memory.js";
-import { authLogin, authLogout, authStatus, authTokenCreate, authTokenList, authTokenRevoke } from "./commands/auth.js";
+import { authLogin, authLogout, authStatus, authTokenCreate, authTokenList, authTokenRevoke, authUsersList, authUsersRemove } from "./commands/auth.js";
 
 // Brand colors matching theme.ts
 const brand = chalk.hex("#F5A623");
@@ -413,6 +413,20 @@ authCmd
     .description("Show the server's auth mode and who you are signed in as")
     .option("--server <url>", "Pantheon server to check")
     .action((opts) => authStatus(opts));
+
+const authUsersCmd = authCmd.command("users").description("Manage who has an account (run on the server's machine)");
+
+authUsersCmd
+    .command("list", { isDefault: true })
+    .description("List the users of this instance")
+    .action(authUsersList);
+
+authUsersCmd
+    .command("remove")
+    .description("Remove a user with their API tokens and sessions")
+    .argument("<email>", "E-mail address of the user")
+    .option("-y, --yes", "Do not ask for confirmation")
+    .action((email, opts) => authUsersRemove(email, opts));
 
 const authTokenCmd = authCmd.command("token").description("Manage API tokens");
 
