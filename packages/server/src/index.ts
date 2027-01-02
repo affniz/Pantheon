@@ -4,6 +4,7 @@ import { initDb, closeDb, dialectOf, describeTarget, resolveDatabaseTarget, Trac
 import { app, injectWebSocket } from "./app.js";
 import { getAuthConfig } from "./auth/config.js";
 import { closeAllWebSockets } from "./routes/ws.js";
+import { stopAllTurns } from "./routes/chat.js";
 import { jwtSecret } from "./auth/jwt.js";
 
 const PORT = Number(process.env["PORT"] ?? 3000);
@@ -72,15 +73,21 @@ const server = serve(
 
 injectWebSocket(server);
 
-// Graceful shutdown — stop accepting requests, stop the plugins' MCP servers, flush buffered trace spans, then
+// Graceful shutdown — stop accepting requests, end the turns in progress, stop the plugins' MCP servers, flush buffered trace spans, then
 // close the database (releases the SQLite WAL / returns Postgres connections).
 let shuttingDown = false;
 const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     process.stdout.write(`\n[server] received ${signal}, shutting down...\n`);
-    // Force-exit after 5 seconds if graceful close hangs
-    setTimeout(() => process.exit(1), 5000).unref();
+    // Force-exit after 5 seconds if graceful close hangs, e.g. because of a tool that does not end
+    setTimeout(() => {
+        void Promise.race([
+            TraceCollector.flush().then(() => closeDb()),
+            new Promise((resolve) => setTimeout(resolve, 1000)),
+        ]).catch(() => {}).finally(() => process.exit(1));
+    }, 5000).unref();
+    stopAllTurns("The Pantheon server was stopped. Send your message again once it is back.");
     const pluginsClosed = mcpConnections.closeAll();
     closeAllWebSockets(); // long-lived connections would otherwise keep server.close() waiting
     server.close(() => {
