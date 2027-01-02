@@ -31,8 +31,11 @@ export class SessionManager extends DbStore {
         await this.db.delete(sessions).where(and(like(sessions.id, `${UNSAVED_PREFIX}%`), lt(sessions.createdAt, dayAgo)));
     }
 
-    /** @param userId Owner of the session, when created by an authenticated user. */
-    async create(title?: string, userId?: string): Promise<string> {
+    /**
+     * @param userId Owner of the session, when created by an authenticated user.
+     * @param project What the session is about, from `projectRootOf`. Keeps the memory of projects apart.
+     */
+    async create(title?: string, userId?: string, project?: string): Promise<string> {
         const { sessions } = this.t;
         const id = crypto.randomUUID();
         const now = new Date().toISOString();
@@ -43,6 +46,7 @@ export class SessionManager extends DbStore {
             updatedAt: now,
             isArchived: false,
             ...(userId ? { userId } : {}),
+            ...(project ? { project } : {}),
         });
         return id;
     }

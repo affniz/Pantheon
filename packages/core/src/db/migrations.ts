@@ -311,6 +311,13 @@ export const MIGRATIONS: Migration[] = [
             };
         },
     },
+    {
+        version: 5,
+        name: "sessions.project",
+        *up(dialect) {
+            yield* addColumnIfMissing(dialect, "sessions", "project", "TEXT");
+        },
+    },
 ];
 
 /** Highest schema version this build knows about. */

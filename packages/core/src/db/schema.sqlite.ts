@@ -36,6 +36,8 @@ export const sessions = sqliteTable("sessions", {
     /** Owner, when the session was created by an authenticated user. */
     userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
     isArchived: integer("is_archived", { mode: "boolean" }).notNull().default(false),
+    /** Root of the project the session is about (see projectRootOf). Null for sessions from before this was recorded. */
+    project: text("project"),
 });
 
 // ─── Messages ────────────────────────────────────────────────────────────────

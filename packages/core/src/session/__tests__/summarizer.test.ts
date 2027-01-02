@@ -35,10 +35,10 @@ describe.each(BACKENDS)("SessionSummarizer [$name]", (backend) => {
 
     /** Create sessions with strictly increasing timestamps so ordering is deterministic. */
     let clock = 0;
-    async function createSession(title: string, messages: ChatMessage[] = [], userId?: string): Promise<string> {
+    async function createSession(title: string, messages: ChatMessage[] = [], userId?: string, project?: string): Promise<string> {
         vi.useFakeTimers();
         vi.setSystemTime(new Date("2026-05-01T00:00:00.000Z").getTime() + ++clock * 60_000);
-        const id = await sessions.create(title, userId);
+        const id = await sessions.create(title, userId, project);
         for (const m of messages) await sessions.addMessage(id, m);
         vi.useRealTimers();
         return id;
@@ -222,6 +222,27 @@ describe.each(BACKENDS)("SessionSummarizer [$name]", (backend) => {
             // The last session is already present verbatim; the current one is the live conversation
             expect(ctx).not.toContain("summary of last");
             expect(ctx).not.toContain("summary of current");
+        });
+
+        it("keeps the memory of projects apart", async () => {
+            const session = (title: string, project: string | undefined, text: string) =>
+                createSession(title, [{ role: "user", content: text }], undefined, project);
+            const summarize = async (id: string, text: string) =>
+                new SessionSummarizer(makeGateway(text).gateway, "m", getDb()).saveForSession(id, CONVERSATION);
+            await summarize(await session("From before", undefined, "unknown raw"), "summary: unknown");
+            await summarize(await session("A old", "/a", "a old raw"), "summary: a");
+            await session("A recent", "/a", "a raw text");
+            await summarize(await session("B", "/b", "b raw text"), "summary: b");
+            const current = await session("current", "/a", "now");
+
+            const summarizer = new SessionSummarizer(makeGateway().gateway, "m", getDb());
+            const ctx = await summarizer.getEpisodicMemoryContext(current, { project: "/a" });
+            expect(ctx).toContain("a raw text");
+            expect(ctx).toContain("summary: a");
+            expect(ctx).toContain("summary: unknown"); // may be about this project; the title tells
+            expect(ctx).not.toContain("unknown raw");
+            expect(ctx).not.toMatch(/b raw text|summary: b/);
+            expect(await summarizer.getEpisodicMemoryContext(current, { project: "/c" })).not.toMatch(/raw text|summary: [ab]/);
         });
 
         it("recalls only the user's own and ownerless sessions", async () => {

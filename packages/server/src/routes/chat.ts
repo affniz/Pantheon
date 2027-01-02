@@ -14,6 +14,7 @@ import {
     TurnInterruptedError,
     SessionManager,
     SessionSummarizer,
+    projectRootOf,
     Orchestrator,
     Tracer,
     PluginRegistry,
@@ -184,7 +185,7 @@ chatRouter.post("/", async (c) => {
             let effectiveSessionId = sessionId;
             const ownerId = scopeUserId(c);
             if (!effectiveSessionId) {
-                effectiveSessionId = unsaved ? unsavedChats.begin(liveUserId) : await sessions.create(undefined, liveUserId);
+                effectiveSessionId = unsaved ? unsavedChats.begin(liveUserId) : await sessions.create(undefined, liveUserId, projectRootOf(projectDir));
             } else if (unsaved) {
                 if (!unsavedChats.isAccessibleBy(effectiveSessionId, liveUserId)) {
                     await sendEvent("error", {
@@ -240,6 +241,7 @@ chatRouter.post("/", async (c) => {
                     recentMessageCount: 10,
                     summaryLimit: 4,
                     userId: scopeUserId(c),
+                    project: projectRootOf(projectDir),
                 });
             }
 

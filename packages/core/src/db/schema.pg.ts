@@ -45,6 +45,8 @@ export const sessions = pgTable("sessions", {
     /** Owner, when the session was created by an authenticated user. */
     userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
     isArchived: boolean("is_archived").notNull().default(false),
+    /** Root of the project the session is about (see projectRootOf). Null for sessions from before this was recorded. */
+    project: text("project"),
 });
 
 // ─── Messages ────────────────────────────────────────────────────────────────
