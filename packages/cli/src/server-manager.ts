@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
@@ -108,6 +108,7 @@ function resolveServerPath(): string | null {
 /**
  * Ensure the Pantheon API server is running.
  * If it's already reachable, returns immediately.
+ * If PANTHEON_SERVER_URL names one that is not, throws.
  * If not, finds an available port, spawns the server as a detached background
  * process, writes the port to ~/.pantheon/server-port, and waits up to 8 seconds
  * for it to become reachable.
@@ -116,6 +117,16 @@ function resolveServerPath(): string | null {
  */
 export async function ensureServerRunning(): Promise<void> {
     if (await isServerRunning()) return;
+
+    // A server of the user's choice. Starting another one here would not help: everything
+    // still goes to the address they gave.
+    const chosen = process.env["PANTHEON_SERVER_URL"];
+    if (chosen) {
+        throw new Error(
+            `Could not reach the Pantheon server at ${chosen}, which PANTHEON_SERVER_URL names. ` +
+            "Check that it is running, or unset the variable to use a local server."
+        );
+    }
 
     const serverPath = resolveServerPath();
     if (!serverPath) {
@@ -185,6 +196,21 @@ export async function ensureServerRunning(): Promise<void> {
     }
 }
 
+/**
+ * Whether the process with this id is a Pantheon server. After a crash or a reboot the PID
+ * file is still there, and its number may by now belong to any other program.
+ */
+function isPantheonServer(pid: number): boolean {
+    if (process.platform === "win32") return true; // no `ps`
+    try {
+        const command = execFileSync("ps", ["-ww", "-p", String(pid), "-o", "command="], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+        const entry = resolveServerPath();
+        return (entry !== null && command.includes(entry)) || /[\\/]server[\\/]dist[\\/]index\.js/.test(command);
+    } catch {
+        return false; // no such process
+    }
+}
+
 /** Stop the background server by sending SIGTERM to its PID. */
 export function stopServer(): void {
     if (!fs.existsSync(PID_FILE)) {
@@ -192,6 +218,12 @@ export function stopServer(): void {
         return;
     }
     const pid = Number(fs.readFileSync(PID_FILE, "utf-8").trim());
+    if (!isPantheonServer(pid)) {
+        console.log("Server is not running.");
+        fs.rmSync(PID_FILE, { force: true });
+        fs.rmSync(PORT_FILE, { force: true });
+        return;
+    }
     try {
         process.kill(pid, "SIGTERM");
         fs.rmSync(PID_FILE, { force: true });
