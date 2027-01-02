@@ -99,7 +99,14 @@ export async function startChat(options: {
         async say(message: string) {
             await shows("type a message...");
             await press(message);
-            await shows(message);
+            // On a busy machine the keys can come before the input box listens. While it still
+            // shows its placeholder nothing was typed, so they can be pressed again.
+            const retype = setInterval(() => { if (stdout.frame.includes("type a message...")) stdin.press(message); }, 500);
+            try {
+                await shows(message);
+            } finally {
+                clearInterval(retype);
+            }
             // On a busy machine Enter can arrive before the input box has taken in the text it
             // shows, and is ignored; pressing it again after a message was sent does nothing.
             const enter = setInterval(() => stdin.press("\r"), 250);
