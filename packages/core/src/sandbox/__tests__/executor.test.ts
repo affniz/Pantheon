@@ -124,6 +124,19 @@ describe("HostExecutor", () => {
     });
 });
 
+describe("commands that read standard input", () => {
+    it.each(["cat", "grep foo", "wc -c", "sort"])("%s ends at once instead of waiting for input", async (command) => {
+        const started = Date.now();
+        const result = await new HostExecutor().run({ command, cwd: os.tmpdir(), timeoutMs: 10_000 });
+        expect(result.timedOut).toBe(false);
+        expect(Date.now() - started).toBeLessThan(5000);
+    });
+
+    it("still get it from a pipe", async () => {
+        expect(await new HostExecutor().run({ command: "echo hello | cat", cwd: os.tmpdir(), timeoutMs: 10_000 })).toMatchObject({ stdout: "hello\n", exitCode: 0 });
+    });
+});
+
 describe("DockerExecutor", () => {
     const cwd = "/srv/projects/app";
 
