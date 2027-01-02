@@ -50,15 +50,40 @@ describe("edit_file tool", () => {
         expect(fs.readFileSync(filePath, "utf-8")).toBe(`const x = 1;\n`);
     });
 
-    it("replaces only the first occurrence when targetContent appears multiple times", async () => {
+    it("does not guess which of several occurrences is meant", async () => {
         const filePath = path.join(tmpDir, "dup.ts");
-        fs.writeFileSync(filePath, `foo\nfoo\nfoo\n`, "utf-8");
-        await editFileTool.execute(
-            { path: "dup.ts", targetContent: "foo", replacementContent: "bar" },
-            sandbox
-        );
-        const content = fs.readFileSync(filePath, "utf-8");
-        expect(content).toBe(`bar\nfoo\nfoo\n`);
+        fs.writeFileSync(filePath, `foo\nbar\nfoo\n`, "utf-8");
+        const edit = { path: "dup.ts", targetContent: "foo", replacementContent: "foo2" };
+        const result = await editFileTool.execute(edit, sandbox);
+        expect(result).toMatch(/^Error: targetContent occurs 2 times in .*dup\.ts \(lines 1, 3\), and the file was not changed/);
+        expect(fs.readFileSync(filePath, "utf-8")).toBe(`foo\nbar\nfoo\n`);
+
+        expect(await editFileTool.execute({ ...edit, targetContent: "bar\nfoo" }, sandbox)).toMatch(/at line 2\.$/);
+        expect(fs.readFileSync(filePath, "utf-8")).toBe(`foo\nfoo2\n`);
+    });
+
+    it("changes every occurrence with replaceAll", async () => {
+        const filePath = path.join(tmpDir, "dup.ts");
+        fs.writeFileSync(filePath, `foo\nbar\nfoo\n`, "utf-8");
+        const result = await editFileTool.execute({ path: "dup.ts", targetContent: "foo", replacementContent: "foo2", replaceAll: true }, sandbox);
+        expect(result).toContain("at line 1, 3 (2 places).");
+        expect(fs.readFileSync(filePath, "utf-8")).toBe(`foo2\nbar\nfoo2\n`);
+    });
+
+    it("leaves the bytes around the edit alone in a file that is not UTF-8", async () => {
+        const filePath = path.join(tmpDir, "latin1.txt");
+        fs.writeFileSync(filePath, Buffer.from("café\nport = 1\n", "latin1"));
+        const edit = (replacementContent: string) => editFileTool.execute({ path: "latin1.txt", targetContent: "port = 1", replacementContent }, sandbox);
+        expect(await edit("port = é")).toMatch(/not a UTF-8 file, so only plain ASCII/);
+        expect(await edit("port = 2")).toMatch(/^Successfully edited/);
+        expect(fs.readFileSync(filePath).toString("latin1")).toBe("café\nport = 2\n");
+    });
+
+    it("edits text with non-ASCII characters in a UTF-8 file", async () => {
+        const filePath = path.join(tmpDir, "utf8.txt");
+        fs.writeFileSync(filePath, "\ufeffgrüße 🎉\nende\n");
+        await editFileTool.execute({ path: "utf8.txt", targetContent: "🎉", replacementContent: "日本" }, sandbox);
+        expect(fs.readFileSync(filePath, "utf-8")).toBe("\ufeffgrüße 日本\nende\n");
     });
 
     it("refuses an empty targetContent instead of inserting at the top of the file", async () => {
