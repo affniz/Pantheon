@@ -351,7 +351,8 @@ chatRouter.post("/", async (c) => {
 
                 // ── A/B experiment resolution ─────────────────────────────────
                 let abResolution: ABResolution | null = null;
-                if (cfg.ab && cfg.ab.experiments.length > 0) {
+                // A model the user picked is used. An experiment applies then only if they named it too.
+                if (cfg.ab && cfg.ab.experiments.length > 0 && (!model || experimentId)) {
                     const abRouter = new ABRouter(cfg.ab);
                     abResolution = abRouter.resolveArm(routingDecision, effectiveSessionId, experimentId);
                     if (abResolution) {
