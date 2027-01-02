@@ -237,12 +237,14 @@ export class PantheonApiClient {
      * The caller answers tool_permission_required events with respondToToolPermission().
      * Keep iterating meanwhile: other events can arrive before the answer, among them
      * tool_permission_expired, after which an answer is no longer accepted.
+     * @param signal Aborting it closes the connection, which also ends the turn on the server.
      */
-    async *chat(opts: ChatRequestOptions): AsyncGenerator<ChatSSEEvent> {
+    async *chat(opts: ChatRequestOptions, signal?: AbortSignal): AsyncGenerator<ChatSSEEvent> {
         const res = await fetch(this.url("/api/chat"), {
             method: "POST",
             headers: this.headers(true),
             body: JSON.stringify(opts),
+            ...(signal ? { signal } : {}),
         });
 
         if (!res.ok || !res.body) return this.fail(res);
