@@ -2,6 +2,8 @@ import chalk from "chalk";
 import readline from "node:readline";
 import { PantheonApiClient } from "../api-client.js";
 import { ensureServerRunning } from "../server-manager.js";
+import { findSession } from "../find-session.js";
+import type { Session } from "@pantheon/shared";
 
 const dim = chalk.hex("#6B7280");
 const accent = chalk.hex("#56B6C2");
@@ -56,17 +58,17 @@ export async function sessionsList(opts: { num?: string; all?: boolean }) {
     console.log("");
 }
 
+/** The session with this id or beginning of an id, as shown by `sessions list`. */
+async function sessionFor(client: PantheonApiClient, id: string): Promise<Session> {
+    const session = await findSession(client, id);
+    if (!session) throw new Error(`No session "${id}". See \`pantheon sessions list --all\`.`);
+    return session;
+}
+
 export async function sessionsShow(id: string) {
     await ensureServerRunning();
     const client = new PantheonApiClient();
-
-    let session;
-    try {
-        session = await client.getSession(id);
-    } catch {
-        console.error(chalk.red(`  Session "${id}" not found.`));
-        process.exit(1);
-    }
+    const session = await sessionFor(client, id);
 
     const messages = await client.getSessionMessages(session.id);
 
@@ -96,9 +98,14 @@ export async function sessionsShow(id: string) {
 }
 
 export async function sessionsDelete(id: string) {
+    await ensureServerRunning();
+    const client = new PantheonApiClient();
+    // Found before asking, so that the question names what would be deleted
+    const session = await sessionFor(client, id);
+
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const answer = await new Promise<string>((resolve) =>
-        rl.question(chalk.yellow(`  Permanently delete session ${id.slice(0, 8)}…? [y/N] `), resolve)
+        rl.question(chalk.yellow(`  Permanently delete session ${session.id.slice(0, 8)} "${session.title}"? [y/N] `), resolve)
     );
     rl.close();
 
@@ -107,25 +114,14 @@ export async function sessionsDelete(id: string) {
         return;
     }
 
-    await ensureServerRunning();
-    const client = new PantheonApiClient();
-    try {
-        await client.deleteSession(id);
-        console.log(chalk.green(`  ✓ Session deleted.`));
-    } catch (err) {
-        console.error(chalk.red(`  Error: ${err instanceof Error ? err.message : String(err)}`));
-        process.exit(1);
-    }
+    await client.deleteSession(session.id);
+    console.log(chalk.green(`  ✓ Session deleted.`));
 }
 
 export async function sessionsArchive(id: string) {
     await ensureServerRunning();
     const client = new PantheonApiClient();
-    try {
-        await client.archiveSession(id);
-        console.log(chalk.green(`  ✓ Session archived.`));
-    } catch (err) {
-        console.error(chalk.red(`  Error: ${err instanceof Error ? err.message : String(err)}`));
-        process.exit(1);
-    }
+    const session = await sessionFor(client, id);
+    await client.archiveSession(session.id);
+    console.log(chalk.green(`  ✓ Archived "${session.title}".`));
 }

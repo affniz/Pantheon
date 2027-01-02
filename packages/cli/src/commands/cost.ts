@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import { PantheonApiClient } from "../api-client.js";
 import { ensureServerRunning } from "../server-manager.js";
+import { completeSessionId } from "../short-id.js";
 
 const dim = chalk.hex("#6B7280");
 const brand = chalk.hex("#F5A623");
@@ -9,10 +10,11 @@ const accent = chalk.hex("#56B6C2");
 export async function costSummary(opts: { session?: string } = {}) {
     await ensureServerRunning();
     const client = new PantheonApiClient();
-    const { summary, byModel } = await client.getCostSummary(opts.session);
+    const sessionId = opts.session ? await completeSessionId(client, opts.session) : undefined;
+    const { summary, byModel } = await client.getCostSummary(sessionId);
 
     console.log("");
-    console.log(`  ${brand.bold("◆")} ${chalk.white.bold("Usage Summary")}${opts.session ? dim(`  session ${opts.session.slice(0, 8)}`) : ""}`);
+    console.log(`  ${brand.bold("◆")} ${chalk.white.bold("Usage Summary")}${sessionId ? dim(`  session ${sessionId.slice(0, 8)}`) : ""}`);
     console.log(`  ${dim("─".repeat(50))}`);
     console.log(`  ${dim("Total calls:")}         ${summary.totalCalls}`);
     console.log(`  ${dim("Total input tokens:")}  ${summary.totalInputTokens.toLocaleString()}`);
@@ -33,10 +35,10 @@ export async function costSummary(opts: { session?: string } = {}) {
     console.log("");
 }
 
-export async function costRecent(n = 10, sessionId?: string) {
+export async function costRecent(n = 10, session?: string) {
     await ensureServerRunning();
     const client = new PantheonApiClient();
-    const records = await client.getCostRecent(n, sessionId);
+    const records = await client.getCostRecent(n, session ? await completeSessionId(client, session) : undefined);
 
     if (records.length === 0) {
         console.log(dim("\n  No usage records found.\n"));

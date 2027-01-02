@@ -383,7 +383,7 @@ pantheon chat --consensus         # fan-out to all models and synthesize the bes
 pantheon chat --orchestrate       # always use multi-agent orchestration in this chat
 pantheon chat --orchestrate false # always use a single agent (skip orchestration auto-detect)
 
-# Sessions
+# Sessions (every <id> below can be the 8 characters the lists show)
 pantheon sessions list            # list recent sessions (default: 10)
 pantheon sessions list -n 20      # list more
 pantheon sessions list --all      # include archived
