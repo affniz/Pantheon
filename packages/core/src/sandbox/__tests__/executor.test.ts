@@ -206,6 +206,14 @@ describe("DockerExecutor", () => {
         expect(calls[1]!.args).toEqual(["kill", name]);
     });
 
+    it("kills the container, and says so, when the command prints more than can be kept", async () => {
+        const { exec, calls } = fakeExec((call) =>
+            call.args[0] === "run" ? { error: { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", killed: true }, stdout: "yyyy" } : {});
+        const result = await new DockerExecutor({}, exec).run({ command: "yes", cwd, timeoutMs: 1000 });
+        expect(result).toEqual({ stdout: "yyyy", stderr: "", exitCode: 1, timedOut: false, outputLimitExceeded: true });
+        expect(calls[1]!.args[0]).toBe("kill");
+    });
+
     it("explains a missing docker binary", async () => {
         const { exec } = fakeExec(() => ({ error: { code: "ENOENT", message: "spawn docker ENOENT" } }));
         const result = await new DockerExecutor({}, exec).run({ command: "ls", cwd, timeoutMs: 1000 });
