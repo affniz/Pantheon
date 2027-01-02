@@ -25,9 +25,11 @@ export interface MCPServerConfig {
     args?: string[];
     /** For SSE transport: URL of the remote MCP server */
     url?: string;
+    /** For SSE transport: HTTP headers for every request, e.g. `Authorization: "Bearer ${TOKEN}"` */
+    headers?: Record<string, string>;
     /**
-     * Environment variables to pass to the MCP subprocess. `${NAME}` here, in `args` and
-     * in `url` is replaced by that variable's value.
+     * Environment variables to pass to the MCP subprocess. `${NAME}` here, in `args`, in
+     * `url` and in `headers` is replaced by that variable's value.
      */
     env?: Record<string, string>;
 }

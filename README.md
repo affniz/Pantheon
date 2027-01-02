@@ -140,7 +140,7 @@ Pantheon is extensible via plugins. Any MCP-compatible server (Claude Desktop, G
 
 - **Inline** — JavaScript handler executed in-process (e.g. web-search)
 - **MCP stdio** — spawns a subprocess MCP server (e.g. GitHub, Jira)
-- **MCP SSE** — connects to a remote HTTP MCP server
+- **MCP SSE** — connects to a remote MCP server over HTTP (Streamable HTTP). Credentials go into headers, from the environment: `"mcp": { "transport": "sse", "url": "https://…/mcp", "headers": { "Authorization": "Bearer ${ACME_TOKEN}" } }`
 
 **Plugin structure:**
 

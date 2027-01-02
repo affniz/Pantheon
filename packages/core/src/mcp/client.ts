@@ -7,7 +7,7 @@ import type {
     JSONRPCRequest,
     JSONRPCResponse,
 } from "./protocol.js";
-import { MCP_PROTOCOL_VERSION } from "./protocol.js";
+import { MCP_HTTP_PROTOCOL_VERSION, MCP_PROTOCOL_VERSION } from "./protocol.js";
 import type { StdioTransportConfig } from "./transport-stdio.js";
 import type { SSETransportConfig } from "./transport-sse.js";
 import { StdioTransport } from "./transport-stdio.js";
@@ -80,7 +80,7 @@ export class MCPClient {
             id: nextId(),
             method: "initialize",
             params: {
-                protocolVersion: MCP_PROTOCOL_VERSION,
+                protocolVersion: this.transport instanceof SSETransport ? MCP_HTTP_PROTOCOL_VERSION : MCP_PROTOCOL_VERSION,
                 capabilities: {},
                 clientInfo: {
                     name: "pantheon",

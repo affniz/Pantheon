@@ -72,6 +72,10 @@ export function validateManifest(manifest: unknown): PluginValidationResult {
         if (mcp.transport === "sse" && (typeof mcp.url !== "string" || !mcp.url.trim())) {
             errors.push({ field: "mcp.url", message: '"mcp.url" is required for SSE transport' });
         }
+        const headers = mcp.headers;
+        if (headers !== undefined && (typeof headers !== "object" || headers === null || Object.values(headers).some((v) => typeof v !== "string"))) {
+            errors.push({ field: "mcp.headers", message: '"mcp.headers" must map header names to strings' });
+        }
     }
 
     // Validate env specs if present
