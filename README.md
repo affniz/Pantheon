@@ -67,10 +67,10 @@ The agent uses a ReAct (observe → think → act) loop. Built-in tools:
 
 | Tool | Safety | What it does |
 |:-----|:-------|:-------------|
-| `read_file` | safe | Read any file within the project root (asks first for files that usually hold credentials) |
+| `read_file` | safe | Read any file within the project root, up to 50,000 characters per call (asks first for files that usually hold credentials) |
 | `write_file` | destructive | Create a new file (for new files only) |
 | `edit_file` | destructive | Targeted substring replacement in an existing file — no full rewrites |
-| `list_directory` | safe | List directory contents |
+| `list_directory` | safe | List directory contents, up to 1,000 entries per call |
 | `shell` | destructive | Execute allowlisted shell commands |
 | `grep` | **safe** | Ripgrep-backed codebase search — auto-approved, no permission prompt |
 

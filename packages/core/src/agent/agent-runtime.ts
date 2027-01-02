@@ -12,6 +12,7 @@ import { PermissionUnansweredError, type PermissionManager } from "../sandbox/pe
 import { createHash } from "node:crypto";
 import { permanentFailure } from "../gateway/errors.js";
 import { Tracer } from "../tracing/tracer.js";
+import { limitToolOutput } from "../tools/limit-output.js";
 
 /** Source files whose changes can alter the repo map (it indexes exported TS/JS symbols). */
 const REPO_MAP_SOURCE = /\.(tsx?|jsx?|mts|cts|mjs|cjs)$/i;
@@ -506,8 +507,10 @@ export class AgentRuntime {
                             toolSpan.attributes.safety = safety;
                             toolSpan.attributes.args = toolCall.arguments;
                             try {
-                                content = await tool.execute(toolCall.arguments, this.config.sandbox);
-                                toolSpan.attributes.outputLength = content.length;
+                                const output = await tool.execute(toolCall.arguments, this.config.sandbox);
+                                toolSpan.attributes.outputLength = output.length;
+                                // One huge result would make this and every later request of the turn fail
+                                content = limitToolOutput(output);
                                 // Builtin tools return error messages as strings (e.g.
                                 // "Error writing file: ...") instead of throwing. Detect
                                 // them here so isError is set correctly and the model gets
@@ -517,7 +520,7 @@ export class AgentRuntime {
                                     toolSpan.attributes["error"] = content;
                                 }
                             } catch (error) {
-                                content = `Error executing tool: ${error instanceof Error ? error.message : String(error)}`;
+                                content = limitToolOutput(`Error executing tool: ${error instanceof Error ? error.message : String(error)}`);
                                 isError = true;
                                 throw error; // Let Tracer mark span as error
                             }

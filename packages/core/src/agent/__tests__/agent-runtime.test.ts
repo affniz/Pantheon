@@ -307,6 +307,22 @@ describe("AgentRuntime", () => {
         expect(result.toolResults[0]!.content).toContain("File not found");
     });
 
+    it("shortens a huge result of any tool, keeping its start and end", async () => {
+        const call = (id: string): ChatMessage => ({ role: "assistant", content: "", toolCalls: [{ id, name: "testTool", arguments: { input: id } }] });
+        const gateway = createMockGateway([call("big"), call("broken"), { role: "assistant", content: "Done." }]);
+        const tool = createTestTool();
+        vi.mocked(tool.execute)
+            .mockResolvedValueOnce(`START${"x".repeat(5_000_000)}END`)
+            .mockRejectedValueOnce(new Error("y".repeat(5_000_000)));
+        const registry = new ToolRegistry();
+        registry.register(tool);
+
+        const { toolResults, messages } = await new AgentRuntime(gateway, registry, config).run([{ role: "user", content: "go" }]);
+        expect(toolResults[0]!.content).toMatch(/^START[^]*4,940,008 of 5,000,008 characters left out[^]*END$/);
+        expect(toolResults.map((r) => r.isError)).toEqual([false, true]);
+        for (const { content } of [...toolResults, ...messages]) expect(content.length).toBeLessThan(60_300);
+    });
+
     it("fires onToolCall and onToolResult callbacks", async () => {
         const onToolCall = vi.fn();
         const onToolResult = vi.fn();
