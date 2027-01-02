@@ -24,6 +24,7 @@ interface CompletionResponse {
     choices: Array<{
         message: {
             content?: string | null;
+            reasoning_content?: string | null;
             tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> | null;
         };
     }>;
@@ -187,6 +188,19 @@ export class Gateway {
     }
 
     /**
+     * DeepSeek thinks by default, and then refuses a request with tools in which an earlier
+     * assistant message comes without its `reasoning_content`: a turn would end at its
+     * first tool call. Messages that have none — from storage, or written by another model —
+     * get a single space, the least it accepts. Other providers may reject the field, so
+     * they never see it.
+     * https://api-docs.deepseek.com/guides/thinking_mode
+     */
+    private reasoningFor(message: ChatMessage, modelId: string): { reasoning_content?: string } {
+        if (message.role !== "assistant" || this.registry.get(modelId)?.provider !== "deepseek") return {};
+        return { reasoning_content: message.reasoningContent || " " };
+    }
+
+    /**
      * Issue one chat-completion request. With `onToken`, the request is streamed:
      * text deltas are forwarded as they arrive and tool-call fragments are stitched
      * back together, yielding the same response shape as a non-streaming call.
@@ -210,6 +224,7 @@ export class Gateway {
             choices: Array<{
                 delta?: {
                     content?: string | null;
+                    reasoning_content?: string | null;
                     tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
                 };
             }>;
@@ -217,6 +232,7 @@ export class Gateway {
         }>;
 
         let content = "";
+        let reasoning = "";
         let emitted = false;
         const calls: Array<{ id: string; function: { name: string; arguments: string } }> = [];
         let usage: CompletionResponse["usage"];
@@ -224,6 +240,7 @@ export class Gateway {
         try {
             for await (const chunk of stream) {
                 const delta = chunk.choices[0]?.delta;
+                if (delta?.reasoning_content) reasoning += delta.reasoning_content;
                 if (delta?.content) {
                     content += delta.content;
                     emitted = true;
@@ -247,7 +264,7 @@ export class Gateway {
 
         const toolCalls = calls.filter(Boolean).filter((c) => c.function.name);
         return {
-            choices: [{ message: { content, ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) } }],
+            choices: [{ message: { content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) } }],
             ...(usage ? { usage } : {}),
         };
     }
@@ -460,6 +477,7 @@ export class Gateway {
                         return {
                             role: "assistant" as const,
                             content: m.content || null,
+                            ...this.reasoningFor(m, modelId),
                             tool_calls: m.toolCalls.map((tc) => ({
                                 id: tc.id,
                                 type: "function" as const,
@@ -473,6 +491,7 @@ export class Gateway {
                     return {
                         role: m.role as "system" | "user" | "assistant",
                         content: m.content,
+                        ...this.reasoningFor(m, modelId),
                     };
                 });
 
@@ -555,6 +574,7 @@ export class Gateway {
                     role: "assistant",
                     content: choice.message.content ?? "",
                     ...(toolCalls ? { toolCalls } : {}),
+                    ...(choice.message.reasoning_content ? { reasoningContent: choice.message.reasoning_content } : {}),
                 };
 
                 // Record usage

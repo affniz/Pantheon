@@ -10,6 +10,10 @@ model_list:
   - model_name: deepseek-v4-flash
     litellm_params:
       model: deepseek/deepseek-flash
+      # Flash thinks by default. Saying so makes LiteLLM add the reasoning field DeepSeek
+      # demands to messages that lack it, such as those of a request that came here
+      # because llama-smart rejected it.
+      thinking: { type: enabled }
       api_key: os.environ/DEEPSEEK_API_KEY
 
   - model_name: deepseek-v4-pro
