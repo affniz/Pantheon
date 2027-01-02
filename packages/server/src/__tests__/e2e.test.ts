@@ -272,6 +272,25 @@ describe("end-to-end: single agent", () => {
         expect(traces.some((t) => t.sessionId === sessionId && t.spanCount >= 3)).toBe(true);
     });
 
+    it("a DeepSeek model that thinks can work through several steps, and go on later", async () => {
+        // What DeepSeek does: with tools, every earlier assistant message needs its reasoning
+        const steps: Reply[] = [
+            { toolCall: { id: "s1", name: "list_directory", args: {} } },
+            { toolCall: { id: "s2", name: "list_directory", args: {} } },
+            { content: "Two looks taken." },
+            { content: "As I said." },
+        ];
+        respond = (req) => {
+            if (!req.tools) return { content: "?" };
+            const missing = req.messages.some((m) => m.role === "assistant" && !(m as { reasoning_content?: string }).reasoning_content);
+            return missing ? { status: 400 } : steps.shift()!;
+        };
+        const first = await chat({ prompt: "look at src/ twice", workingDir: project, model: "deepseek-v4-flash" });
+        expect(textOf(first)).toBe("Two looks taken.");
+        const second = await chat({ prompt: "and src/ again?", workingDir: project, model: "deepseek-v4-flash", sessionId: sessionOf(first) });
+        expect(textOf(second)).toBe("As I said.");
+    });
+
     it("a follow-up turn replays the earlier tool call and result to the model", async () => {
         script("simple", [
             { toolCall: { id: "call_a", name: "write_file", args: { path: "notes.md", content: "# Notes\n" } } },
