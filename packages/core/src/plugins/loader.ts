@@ -134,7 +134,11 @@ function mcpConfig(manifest: PluginManifest, mcp: NonNullable<PluginManifest["mc
 
     const config: MCPTransportConfig = mcp.transport === "stdio"
         ? { transport: "stdio", command: mcp.command!, args: (mcp.args ?? []).map(expand), env, cwd: path.resolve(pluginDir) }
-        : { transport: "sse", url: expand(mcp.url!) };
+        : {
+            transport: "sse",
+            url: expand(mcp.url!),
+            headers: Object.fromEntries(Object.entries(mcp.headers ?? {}).map(([name, value]) => [name, expand(value)])),
+        };
 
     if (missing.size > 0) {
         const names = [...missing].map((name) => (declared[name] ? `${name} (${declared[name].description})` : name));

@@ -36,6 +36,8 @@ export const RPC_ERROR_CODES = {
 
 // MCP protocol version
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
+/** Version asked for over HTTP, which works as it does here only since 2025-03-26. Servers may answer with an older one. */
+export const MCP_HTTP_PROTOCOL_VERSION = "2025-11-25";
 
 // MCP capability types
 export interface ServerCapabilities {
