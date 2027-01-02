@@ -8,7 +8,7 @@ import {
     Sandbox,
     ToolRegistry,
 } from "@pantheon/core";
-
+import { expectTypes, jsonObject } from "./params.js";
 
 export const pluginsRouter = new Hono();
 
@@ -72,7 +72,8 @@ pluginsRouter.get("/:name", async (c) => {
  * Body: { source: string }
  */
 pluginsRouter.post("/install", async (c) => {
-    const body = await c.req.json<{ source: string }>();
+    const body = await jsonObject<{ source?: string }>(c);
+    expectTypes(body, { source: "string" });
     const { source } = body;
 
     if (!source?.trim()) {

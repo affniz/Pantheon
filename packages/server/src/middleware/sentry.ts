@@ -1,5 +1,6 @@
 import * as Sentry from "@sentry/node";
 import { createMiddleware } from "hono/factory";
+import { HTTPException } from "hono/http-exception";
 
 const DSN = process.env["SENTRY_DSN"];
 
@@ -28,7 +29,7 @@ export const sentryMiddleware = createMiddleware(async (c, next) => {
     try {
         await next();
     } catch (err) {
-        if (DSN) Sentry.captureException(err);
+        if (DSN && !(err instanceof HTTPException && err.status < 500)) Sentry.captureException(err);
         throw err;
     }
 });

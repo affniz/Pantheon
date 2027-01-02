@@ -33,6 +33,7 @@ import {
 } from "@pantheon/core";
 import type { ABResolution, PermissionDecision, SemanticMemory } from "@pantheon/core";
 import { scopeUserId } from "../middleware/auth.js";
+import { expectTypes, jsonObject } from "./params.js";
 import { getAuthConfig } from "../auth/config.js";
 import { resolveWorkingDir } from "../workspace.js";
 import { semanticMemory, logMemoryError } from "../semantic.js";
@@ -103,9 +104,9 @@ function grantsFor(sessionId: string, userId: string | undefined): Set<string> {
  *   model_fallback        → { from: string; to: string; reason: string }
  */
 chatRouter.post("/", async (c) => {
-    const body = await c.req.json<{
+    const body = await jsonObject<{
         sessionId?: string;
-        prompt: string;
+        prompt?: string;
         model?: string;
         noTools?: boolean;
         workingDir?: string;
@@ -122,7 +123,11 @@ chatRouter.post("/", async (c) => {
          * continue it by sending the `sessionId` that `done` returned.
          */
         save?: boolean;
-    }>();
+    }>(c);
+    expectTypes(body, {
+        sessionId: "string", prompt: "string", model: "string", noTools: "boolean", workingDir: "string",
+        maxSubTasks: "number", consensus: "boolean", experimentId: "string", save: "boolean",
+    });
 
     const {
         sessionId,
