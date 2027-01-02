@@ -11,6 +11,8 @@ export interface ExecResult {
     timedOut: boolean;
     /** Set when the command was stopped because it printed more than `maxBuffer`. */
     outputLimitExceeded?: true;
+    /** Set when the command was stopped through `ExecRequest.signal`. */
+    aborted?: true;
     /** Set when the command never ran (shell or docker binary missing, image pull failed, …). */
     spawnError?: string;
 }
@@ -23,6 +25,8 @@ export interface ExecRequest {
     timeoutMs: number;
     /** Max bytes of stdout/stderr to keep. Default 1 MiB. */
     maxBuffer?: number;
+    /** Aborting it stops the command, with everything it started. */
+    signal?: AbortSignal | undefined;
 }
 
 /** Where shell commands issued by agents actually run. */
@@ -59,7 +63,7 @@ function runProcess(
     exec: ExecFileFn,
     bin: string,
     args: string[],
-    options: { cwd?: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv },
+    options: { cwd?: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv; signal?: AbortSignal },
 ): Promise<ExecResult> {
     return new Promise((resolve) => {
         exec(bin, args, options, (error, stdout, stderr) => {
@@ -67,6 +71,10 @@ function runProcess(
             const err = String(stderr ?? "");
             if (!error) {
                 resolve({ stdout: out, stderr: err, exitCode: 0, timedOut: false });
+                return;
+            }
+            if (options.signal?.aborted) {
+                resolve({ stdout: out, stderr: err, exitCode: 1, timedOut: false, aborted: true });
                 return;
             }
             const code = (error as NodeJS.ErrnoException).code;
@@ -128,8 +136,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 function runGroup(
     bin: string,
     args: string[],
-    options: { cwd: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv },
+    options: { cwd: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv; signal?: AbortSignal | undefined },
 ): Promise<ExecResult> {
+    if (options.signal?.aborted) return Promise.resolve({ stdout: "", stderr: "", exitCode: 1, timedOut: false, aborted: true });
     return new Promise((resolve) => {
         const child = spawn(bin, args, {
             cwd: options.cwd,
@@ -146,7 +155,7 @@ function runGroup(
             });
         }
 
-        let stoppedBy: "timeout" | "output" | undefined;
+        let stoppedBy: "timeout" | "output" | "signal" | undefined;
         let killTimer: NodeJS.Timeout | undefined;
         let settled = false;
 
@@ -155,6 +164,7 @@ function runGroup(
             settled = true;
             clearTimeout(timer);
             clearTimeout(killTimer);
+            options.signal?.removeEventListener("abort", onAbort);
             liveGroups.delete(child);
             resolve({
                 stdout: Buffer.concat(stdout.chunks).toString("utf-8"),
@@ -162,11 +172,12 @@ function runGroup(
                 exitCode: 1,
                 timedOut: stoppedBy === "timeout",
                 ...(stoppedBy === "output" ? { outputLimitExceeded: true as const } : {}),
+                ...(stoppedBy === "signal" ? { aborted: true as const } : {}),
                 ...result,
             });
         };
 
-        const stop = (reason: "timeout" | "output") => {
+        const stop = (reason: "timeout" | "output" | "signal") => {
             if (stoppedBy) return;
             stoppedBy = reason;
             killGroup(child, "SIGTERM");
@@ -178,6 +189,9 @@ function runGroup(
                 settle({});
             }, KILL_GRACE_MS);
         };
+
+        const onAbort = () => stop("signal");
+        options.signal?.addEventListener("abort", onAbort, { once: true });
 
         const collect = (stream: NodeJS.ReadableStream) => {
             const kept = { chunks: [] as Buffer[], size: 0 };
@@ -211,12 +225,13 @@ export class HostExecutor implements CommandExecutor {
     /** @param shell POSIX shell the commands run in (overridden in tests) */
     constructor(private readonly shell: string = findShell()) {}
 
-    run({ command, cwd, timeoutMs, maxBuffer }: ExecRequest): Promise<ExecResult> {
+    run({ command, cwd, timeoutMs, maxBuffer, signal }: ExecRequest): Promise<ExecResult> {
         return runGroup(this.shell, ["-c", command], {
             cwd,
             timeout: timeoutMs,
             maxBuffer: maxBuffer ?? 1024 * 1024,
             env: filterEnv(process.env),
+            signal,
         });
     }
 
@@ -302,16 +317,18 @@ export class DockerExecutor implements CommandExecutor {
         ];
     }
 
-    async run({ command, cwd, timeoutMs, maxBuffer }: ExecRequest): Promise<ExecResult> {
+    async run({ command, cwd, timeoutMs, maxBuffer, signal }: ExecRequest): Promise<ExecResult> {
+        if (signal?.aborted) return { stdout: "", stderr: "", exitCode: 1, timedOut: false, aborted: true };
         const name = `pantheon-exec-${randomUUID()}`;
         const result = await runProcess(this.exec, this.options.dockerPath, this.buildArgs(command, cwd, name), {
             // No cwd: the docker client does not need it, and it must not inherit secrets either
             timeout: timeoutMs,
             maxBuffer: maxBuffer ?? 1024 * 1024,
+            ...(signal ? { signal } : {}),
             env: { PATH: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin", ...dockerClientEnv() },
         });
 
-        if (result.timedOut) {
+        if (result.timedOut || result.aborted) {
             // The client was killed; make sure the container goes with it.
             await runProcess(this.exec, this.options.dockerPath, ["kill", name], {
                 timeout: 10_000,

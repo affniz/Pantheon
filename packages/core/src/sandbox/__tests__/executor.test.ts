@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { DockerExecutor, HostExecutor, filterEnv } from "../executor.js";
 import { Sandbox } from "../sandbox.js";
 import { shellTool } from "../../tools/builtin/shell.js";
+import { ProjectChecks } from "../../orchestrator/verifier.js";
+import { PermissionManager } from "../permission-manager.js";
 
 const TSX = fileURLToPath(new URL("../../../../server/node_modules/.bin/tsx", import.meta.url));
 
@@ -282,42 +284,54 @@ describe("shell tool with an executor", () => {
     });
 });
 
-describe("reviewer verification uses the executor", () => {
-    it("runs tsc and the test command through the sandbox executor, not directly on the host", async () => {
-        const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "exec-review-")));
+describe("the project's own checks use the executor", () => {
+    it("runs tsc and the tests where every other command runs, not directly on the host", async () => {
+        const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "exec-checks-")));
         try {
             fs.writeFileSync(path.join(tmpDir, "tsconfig.json"), "{}");
             fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ scripts: { test: "vitest run" } }));
+            fs.mkdirSync(path.join(tmpDir, "node_modules", ".bin"), { recursive: true });
+            for (const bin of ["tsc", "vitest"]) fs.writeFileSync(path.join(tmpDir, "node_modules", ".bin", bin), "");
             const run = vi.fn().mockResolvedValue({ stdout: "", stderr: "", exitCode: 0, timedOut: false });
             const sandbox = new Sandbox({
                 projectRoot: tmpDir,
                 maxOutputSize: 1000,
                 shellTimeout: 1000,
-                allowlist: { enabled: true, entries: [] }, // verification is not subject to the model's allowlist
+                allowlist: { enabled: true, entries: [] }, // the checks are not subject to the model's allowlist
                 executor: { kind: "docker", run, describe: () => "fake" },
             });
+            const result = await new ProjectChecks(sandbox, new PermissionManager(async () => "allow_once")).run();
 
-            vi.resetModules();
-            vi.doMock("../../orchestrator/store.js", () => ({
-                OrchestrationStore: class {
-                    startAgent = vi.fn();
-                    completeAgent = vi.fn();
-                    failAgent = vi.fn();
-                },
-            }));
-            const { ReviewerAgent } = await import("../../orchestrator/reviewer.js");
-            const gateway = { complete: vi.fn().mockResolvedValue({ message: { role: "assistant", content: "all good" }, usage: { inputTokens: 1, outputTokens: 1 } }) };
-
-            const result = await new ReviewerAgent({
-                gateway: gateway as never, reviewerModelId: "m", sessionId: "s", parentAgentId: "p", sandbox,
-            }).review({ planId: "p1", sessionId: "s", originalPrompt: "x", tasks: [], createdAt: "now" }, []);
-
-            expect(result.approved).toBe(true);
-            expect(run.mock.calls.map((c) => c[0].command)).toEqual(["npx tsc --noEmit", "pnpm vitest run"]);
+            expect(result).toMatchObject({ ran: true, passed: true });
+            expect(run.mock.calls.map((c) => c[0].command)).toEqual(["./node_modules/.bin/tsc --noEmit", "./node_modules/.bin/vitest run"]);
             expect(run.mock.calls.every((c) => c[0].cwd === tmpDir)).toBe(true);
         } finally {
-            vi.doUnmock("../../orchestrator/store.js");
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
+    });
+});
+
+describe("a command whose turn is stopped", () => {
+    it("ends at once on the host, with everything it started", async () => {
+        const leave = new AbortController();
+        const started = Date.now();
+        const run = new HostExecutor().run({ command: "echo first; sleep 30 & sleep 30", cwd: os.tmpdir(), timeoutMs: 60_000, signal: leave.signal });
+        setTimeout(() => leave.abort(), 200);
+        expect(await run).toMatchObject({ aborted: true, timedOut: false, stdout: "first\n" });
+        expect(Date.now() - started).toBeLessThan(5000);
+        expect(await new HostExecutor().run({ command: "echo no", cwd: os.tmpdir(), timeoutMs: 1000, signal: leave.signal })).toMatchObject({ aborted: true, stdout: "" });
+    });
+
+    it("has its container killed", async () => {
+        const leave = new AbortController();
+        const { exec, calls } = fakeExec((call) => {
+            if (call.args[0] !== "run") return {};
+            leave.abort();
+            return { error: { code: "ABORT_ERR", message: "The operation was aborted" } };
+        });
+        const result = await new DockerExecutor({}, exec).run({ command: "sleep 999", cwd: "/project", timeoutMs: 60_000, signal: leave.signal });
+        expect(result).toMatchObject({ aborted: true });
+        expect(result.spawnError).toBeUndefined();
+        expect(calls[1]!.args[0]).toBe("kill");
     });
 });

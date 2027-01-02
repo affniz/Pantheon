@@ -1,9 +1,8 @@
 import type { SubTask, TaskPlan, ChatMessage } from "@pantheon/shared";
 import type { Gateway } from "../gateway/gateway.js";
-import type { Sandbox } from "../sandbox/sandbox.js";
 import { Tracer } from "../tracing/tracer.js";
 import { OrchestrationStore } from "./store.js";
-import { runVerification, type VerificationResult } from "./verifier.js";
+import type { VerificationResult } from "./verifier.js";
 import { randomUUID } from "node:crypto";
 
 const REVIEWER_SYSTEM_PROMPT = `You are a reviewer agent. Your job is to review the results of sub-tasks that were executed to fulfill a user request, then synthesize a final, coherent response.
@@ -21,8 +20,6 @@ export interface ReviewerConfig {
     reviewerModelId: string;
     sessionId: string;
     parentAgentId: string;
-    /** Sandbox used to run tsc and the project test command during verification */
-    sandbox: Sandbox;
     /** Receives the synthesized answer as it is generated (for streaming to the user). */
     onText?: (delta: string) => void;
 }
@@ -39,8 +36,8 @@ export interface ReviewResult {
 }
 
 /**
- * Reviewer agent validates executor results, runs tsc + tests to verify
- * correctness, then synthesizes a final response.
+ * Reviewer agent: combines the results of the sub-tasks and the outcome of the
+ * project's checks into the final response.
  */
 export class ReviewerAgent {
     private config: ReviewerConfig;
@@ -50,9 +47,8 @@ export class ReviewerAgent {
     }
 
     /**
-     * @param verification Result of a verification that already ran (the orchestrator
-     *   verifies — and attempts fixes — before review). When omitted, the reviewer
-     *   runs the checks itself.
+     * @param verification Outcome of the project's checks, which the orchestrator runs
+     *   (and attempts fixes) before the review. Omitted when nothing was checked.
      * @param context Extra facts for the reviewer's judgement, e.g. that the project
      *   was already failing before this run, or the conversation the request continues.
      */
@@ -76,7 +72,7 @@ export class ReviewerAgent {
 
             try {
                 // Verification — reuse the orchestrator's result when there is one
-                const checked = verification ?? await runVerification(this.config.sandbox);
+                const checked: VerificationResult = verification ?? { passed: true, ran: false, notes: [], failures: "" };
                 // Failures that were there before this run started are reported, but are
                 // not held against the work that was just done.
                 const verificationPassed = checked.passed || context.baselineFailing === true;

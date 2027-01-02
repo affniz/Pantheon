@@ -42,10 +42,10 @@ User prompt  →  PlannerAgent  →  parallel specialist agents  →  ReviewerAg
 ```
 
 1. **PlannerAgent** — decomposes the task into sub-tasks, each stamped with a `taskRole` (`code` / `debug` / `general`). It sees the repo map and memory of earlier sessions. Budget-controlled: `--budget low` disables orchestration; `--budget medium` caps at 3 sub-tasks (default); `--budget high` allows up to 6.
-2. **Baseline check** — while the planner works, the project's own checks (`tsc --noEmit` when there is a `tsconfig.json`, and the test command from `package.json`) are run once, so later failures can be told apart from ones that were already there.
-3. **Wave scheduler** — runs dependency-free sub-tasks in parallel; dependent tasks wait for their wave.
-4. **Specialist agents** — `coder`, `debugger` and `executor` are role presets (instructions and iteration budget) over one implementation. Each gets the session's full tool set — built-ins plus installed plugins and MCP servers — the repo map, and memory. Agents running at the same time are coordinated: writes to a file are applied one at a time, and an agent cannot overwrite a file another agent has just written (it is told to read it and use `edit_file` instead).
-5. **Verify and fix** — the checks run again. If this run broke them, a debugger agent is given the failure output and the list of files that changed, and asked to fix it; then the checks run again (up to 2 rounds). Failures that predate the run, or a run that changed no files, do not trigger a fix. Fix attempts appear as extra sub-tasks in `pantheon agents plan`.
+2. **Wave scheduler** — runs dependency-free sub-tasks in parallel; dependent tasks wait for their wave.
+3. **Specialist agents** — `coder`, `debugger` and `executor` are role presets (instructions and iteration budget) over one implementation. Each gets the session's full tool set — built-ins plus installed plugins and MCP servers — the repo map, and memory. Agents running at the same time are coordinated: writes to a file are applied one at a time, and an agent cannot overwrite a file another agent has just written (it is told to read it and use `edit_file` instead).
+4. **Baseline check** — right before the first file is changed, the project's own checks (`tsc --noEmit` when there is a `tsconfig.json`, and the tests from `package.json`) run once, so later failures can be told apart from ones that were already there. Tests can do anything, so you are asked first; the answer holds for the whole request. If you say no, the work goes on without checks. The TypeScript, Vitest or Jest the project has installed is used, or the package manager its lockfile belongs to; nothing is installed or downloaded.
+5. **Verify and fix** — the checks run again. If this run broke them, a debugger agent is given the failure output and the list of files that changed, and asked to fix it; then the checks run again (up to 2 rounds). Failures that predate the run do not trigger a fix. A request that changes no files runs no checks at all. Fix attempts appear as extra sub-tasks in `pantheon agents plan`.
 6. **ReviewerAgent** — synthesises the results and the verification outcome into one answer, streamed as it is written. It is told when a fix was needed or when checks were already failing.
 
 All of these run on the `complex` tier model.
@@ -128,7 +128,7 @@ sandbox:
     cpus: 2
 ```
 
-Each `shell` command — and the reviewer's `tsc` / test run — then executes in its own container that sees only the project directory (mounted at the same path), has no network, none of the server's environment variables, no Linux capabilities, a read-only root filesystem, and memory/CPU/process limits; it is removed afterwards and killed on timeout. (On the host, a timeout likewise stops the command together with everything it started.) File tools (`read_file`, `write_file`, `edit_file`, `list_directory`, `grep`) do not execute project code and stay path-jailed on the host. If the Pantheon server itself runs in Docker, it needs access to a Docker daemon for this mode.
+Each `shell` command — and the `tsc` / test run of an orchestration — then executes in its own container that sees only the project directory (mounted at the same path), has no network, none of the server's environment variables, no Linux capabilities, a read-only root filesystem, and memory/CPU/process limits; it is removed afterwards and killed on timeout. (On the host, a timeout likewise stops the command together with everything it started.) File tools (`read_file`, `write_file`, `edit_file`, `list_directory`, `grep`) do not execute project code and stay path-jailed on the host. If the Pantheon server itself runs in Docker, it needs access to a Docker daemon for this mode.
 
 ---
 
