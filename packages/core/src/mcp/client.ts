@@ -21,6 +21,9 @@ export type MCPTransportConfig =
 /** `npx` / `uvx` download the server the first time, so its first answer can take a while. */
 const STARTUP_TIMEOUT_MS = 60_000;
 
+/** Time a tool may take. Deploys, crawls and queries outlast the 30 seconds allowed for other requests. */
+const TOOL_CALL_TIMEOUT_MS = 5 * 60_000;
+
 interface Transport {
     connect(): Promise<void>;
     send(request: JSONRPCRequest, timeoutMs?: number): Promise<JSONRPCResponse>;
@@ -152,7 +155,7 @@ export class MCPClient {
             id: nextId(),
             method: "tools/call",
             params: { name, arguments: args },
-        });
+        }, TOOL_CALL_TIMEOUT_MS);
 
         if (response.error) {
             return {
