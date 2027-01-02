@@ -3,12 +3,17 @@ import * as path from "node:path";
 import type { Tool } from "../tool-registry.js";
 import type { Sandbox } from "../../sandbox/sandbox.js";
 
+/** The most entries one call returns. */
+const MAX_ENTRIES = 1000;
+/** And the most characters, which deep paths can reach first. */
+const MAX_CHARS = 50_000;
+
 export const listDirectoryTool: Tool = {
     definition: {
         name: "list_directory",
         description:
             "List the contents of a directory. Returns file and directory names. " +
-            "Use this to explore the project structure.",
+            `Use this to explore the project structure. At most ${MAX_ENTRIES} entries are returned.`,
         parameters: {
             type: "object",
             properties: {
@@ -48,13 +53,26 @@ export const listDirectoryTool: Tool = {
             }
 
             const entries: string[] = [];
-            listDir(resolved, resolved, 0, maxDepth, recursive, entries);
+            const complete = listDir(resolved, resolved, 0, maxDepth, recursive, entries);
 
             if (entries.length === 0) {
                 return `Directory "${dirPath}" is empty.`;
             }
 
-            return entries.join("\n");
+            let shown = entries.length;
+            let size = 0;
+            for (let i = 0; i < entries.length; i++) {
+                size += entries[i]!.length + 1;
+                if (size > MAX_CHARS) {
+                    shown = i;
+                    break;
+                }
+            }
+            if (complete && shown === entries.length) return entries.join("\n");
+            return (
+                entries.slice(0, shown).join("\n") +
+                `\n\n--- Only the first ${shown} entries are shown; there are more. List a subdirectory, or use a smaller maxDepth. ---`
+            );
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             return `Error listing directory: ${message}`;
@@ -62,6 +80,7 @@ export const listDirectoryTool: Tool = {
     },
 };
 
+/** Adds to `output` until it is full. Returns false when something had to be left out. */
 function listDir(
     basePath: string,
     currentPath: string,
@@ -69,7 +88,7 @@ function listDir(
     maxDepth: number,
     recursive: boolean,
     output: string[]
-): void {
+): boolean {
     const entries = fs.readdirSync(currentPath, { withFileTypes: true });
 
     // Sort: directories first, then files, alphabetically
@@ -82,6 +101,7 @@ function listDir(
     for (const entry of entries) {
         // Skip hidden files and common noise
         if (entry.name === "node_modules" || entry.name === ".git") continue;
+        if (output.length >= MAX_ENTRIES) return false;
 
         const indent = "  ".repeat(depth);
         const relativePath = path.relative(basePath, path.join(currentPath, entry.name));
@@ -89,7 +109,7 @@ function listDir(
         if (entry.isDirectory()) {
             output.push(`${indent}📁 ${relativePath}/`);
             if (recursive && depth < maxDepth) {
-                listDir(
+                const complete = listDir(
                     basePath,
                     path.join(currentPath, entry.name),
                     depth + 1,
@@ -97,6 +117,7 @@ function listDir(
                     recursive,
                     output
                 );
+                if (!complete) return false;
             }
         } else {
             const size = fs.statSync(path.join(currentPath, entry.name)).size;
@@ -104,6 +125,7 @@ function listDir(
             output.push(`${indent}📄 ${relativePath} (${sizeStr})`);
         }
     }
+    return true;
 }
 
 function formatSize(bytes: number): string {
