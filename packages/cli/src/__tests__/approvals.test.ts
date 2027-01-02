@@ -28,6 +28,30 @@ describe("approval prompts in the chat", () => {
         expect(chat.screen()).not.toContain("[y] approve");
     });
 
+    it("shows the whole command and every argument before asking", async () => {
+        const command = "npm run build --workspaces --if-present && npm test -- --run --reporter dot && node scripts/deploy.js --env production --force";
+        chat = await startChat({
+            onChat: (t) => {
+                t.send("tool_call", { id: "c1", name: "shell", arguments: { command, timeout: 90000 }, safety: "destructive" });
+                t.send("tool_permission_required", { toolCallId: "p1", toolName: "shell", args: { command, timeout: 90000 }, safety: "destructive" });
+            },
+        });
+        await chat.say("ship it");
+        await chat.shows("[y] approve");
+        // The terminal wraps long lines; what counts is that nothing is missing
+        expect(chat.screen().replace(/\s+/g, " ")).toContain(`command: ${command} timeout: 90000`);
+    });
+
+    it("shows the arguments of a tool on its first use too", async () => {
+        chat = await startChat({
+            onChat: (t) => t.send("tool_permission_required", { toolCallId: "p1", toolName: "jira_search", args: { project: "ABC", query: "open bugs" }, safety: "safe" }),
+        });
+        await chat.say("find bugs");
+        await chat.shows("[a] allow once");
+        expect(chat.screen()).toContain("project: ABC");
+        expect(chat.screen()).toContain("query: open bugs");
+    });
+
     it("takes the prompt down when the server stopped waiting, and the next message works", async () => {
         const turns: ChatRequest[] = [];
         chat = await startChat({ onChat: (t) => { turns.push(t); if (turns.length === 1) ask(t, "p1", "write_file"); else finish(t, "Second answer."); } });

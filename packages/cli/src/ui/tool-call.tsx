@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import type { ToolCall, ToolResult } from "@pantheon/shared";
 import { theme } from "./theme.js";
 import { PluginBadge } from "./plugin-badge.js";
+import { visible } from "./format-args.js";
 
 interface ToolCallDisplayProps {
     call: ToolCall;
@@ -26,7 +27,7 @@ export function ToolCallDisplay({ call, safety, pluginName }: ToolCallDisplayPro
             <Text>
                 <Text color={safetyColor}>{"  🔧 "}</Text>
                 <Text color={theme.colors.primary} bold>
-                    {call.name}
+                    {visible(call.name)}
                 </Text>
                 {pluginName && <PluginBadge pluginName={pluginName} />}
                 <Text color={theme.colors.textDim}>{"("}</Text>
@@ -80,12 +81,12 @@ function formatArgs(args: Record<string, unknown>): string {
     const entries = Object.entries(args);
     if (entries.length === 0) return "";
 
-    return entries
+    return visible(entries
         .map(([key, value]) => {
             const v = typeof value === "string"
                 ? `"${value.length > 60 ? value.slice(0, 60) + "…" : value}"`
                 : JSON.stringify(value);
             return `${key}: ${v}`;
         })
-        .join(", ");
+        .join(", "));
 }
