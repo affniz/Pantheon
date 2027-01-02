@@ -48,6 +48,32 @@ describe("commands that would run something off the allowlist", () => {
     });
 });
 
+describe("commands that would change something although they pass for reading", () => {
+    it.each([
+        // beginnings of long options, which git completes
+        "git grep --open-files-in-page=./x y", "git grep --open=./x y", "git grep -nO./x y", "git grep -n -O./x y",
+        "git diff --outpu=f", "git log --outp f", "git show --ext HEAD", "git log -p --textcon",
+        "git format-patch -1", "git format-patch -o out HEAD~2",
+        "git branch foo", "git branch foo HEAD~1", "git branch -q foo", "git branch --del foo", "git branch -vD foo", "git branch -u origin/x",
+        "git branch --set-up=origin/x", "git branch --edit", "git branch --unset-upstream", "git branch --track=direct a b", "git branch --force a b",
+        "git remote -v add evil http://x", "git remote prune origin", "git remote update",
+        "npm version major", "npm version --no-git-tag-version patch", "npm audit fix", "npm audit --omit=dev fix", "pnpm audit --fix",
+        "npm test --script-she=./x", "npm test --scr ./x", "npm run x --node-opt=--require=./x",
+    ])("refuses %s", (command) => {
+        expect(() => sandbox.validateCommand(command)).toThrowError();
+    });
+
+    it.each([
+        "git branch -vv", "git branch -avv", "git branch --show-current", "git branch --merged main", "git branch --contains HEAD~3", "git branch -r --sort=-committerdate",
+        "git branch --list 'fix/*' --format='%(refname:short) %(objectname)'", "git branch --color=never --column",
+        "git remote", "git remote get-url origin", "git remote -v show origin", "git log --oneline --only-matching",
+        "git grep --extended-regexp 'a|b'", "git grep -n -e FOO", "git log -SFOO --oneline", "git diff --text", "git format-patch --stdout -1",
+        "npm version", "npm version --json", "npm audit", "npm audit --json", "pnpm audit --prod", "npm run test -- --screenshot", "npm run script:check",
+    ])("allows %s", (command) => {
+        expect(() => sandbox.validateCommand(command)).not.toThrow();
+    });
+});
+
 describe("arguments that name files outside the project", () => {
     it.each([
         "grep -r root /etc/passwd", "grep root /etc/pass*", "sed -n 1p /etc/passwd", "awk 1 /etc/passwd", "cut -d: -f1 /etc/passwd", "sort /etc/passwd",
