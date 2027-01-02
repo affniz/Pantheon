@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import Database from "better-sqlite3";
 import { createTestDb, rawExecutor } from "../../db/client.js";
 import { Gateway } from "../gateway.js";
@@ -724,5 +724,53 @@ describe("Gateway — model parameters come from config", () => {
             "SELECT model_id, input_tokens, prompt_preview FROM usage_records",
         );
         expect(rows).toEqual([{ model_id: "llama-smart", input_tokens: 120, prompt_preview: expect.stringContaining("[routing]") }]);
+    });
+});
+
+describe("Gateway — waiting out a rate limit", () => {
+    const limited = (wait: string) =>
+        new Error(`429 litellm.RateLimitError: GroqException - Rate limit reached on tokens per minute (TPM): Limit 8000, Used 6500, Requested 2100. Please try again in ${wait}.`);
+
+    beforeEach(() => {
+        _testDb = createTestDb(new Database(":memory:"));
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    /** A gateway whose model is rate-limited once, then answers. */
+    function limitedOnce(wait: string, signal?: AbortSignal) {
+        const gateway = new Gateway(makeRegistry([]) as any, undefined, signal ? { signal } : {});
+        let calls = 0;
+        const create = patchCompletionsFn(gateway, async () => {
+            if (calls++ === 0) throw limited(wait);
+            return { choices: [{ message: { role: "assistant", content: "here" } }] };
+        });
+        return { gateway, create };
+    }
+
+    it("asks again when the provider said to, not before", async () => {
+        const { gateway, create } = limitedOnce("4.5s");
+        const answer = gateway.complete(MESSAGES, "m");
+        await vi.advanceTimersByTimeAsync(4_500);
+        expect(create).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(300);
+        expect((await answer).message.content).toBe("here");
+        expect(create).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not make the user wait for minutes: it reports the limit at once", async () => {
+        const { gateway, create } = limitedOnce("7m12s");
+        await expect(gateway.complete(MESSAGES, "m")).rejects.toThrow("Rate limit reached");
+        expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops waiting when the user leaves", async () => {
+        const leave = new AbortController();
+        const { gateway, create } = limitedOnce("20s", leave.signal);
+        const answer = gateway.complete(MESSAGES, "m").catch((e: unknown) => e);
+        await vi.advanceTimersByTimeAsync(100);
+        leave.abort(new Error("gone"));
+        expect(await answer).toMatchObject({ message: "gone" });
+        expect(create).toHaveBeenCalledTimes(1);
     });
 });
