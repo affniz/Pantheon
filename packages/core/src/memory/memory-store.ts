@@ -197,6 +197,7 @@ export class MemoryStore extends DbStore {
             WHERE c.embedding_model = ${options.embeddingModel}
               AND c.dimensions = ${query.length}
               AND c.embedding_vec IS NOT NULL
+              AND NOT s.is_archived
               ${exclude}
               ${owner}
             ORDER BY c.embedding_vec <=> ${literal}::vector
@@ -228,6 +229,7 @@ export class MemoryStore extends DbStore {
         const where = and(
             eq(memoryChunks.embeddingModel, options.embeddingModel),
             eq(memoryChunks.dimensions, query.length),
+            eq(sessions.isArchived, false),
             options.excludeSessionId ? ne(memoryChunks.sessionId, options.excludeSessionId) : undefined,
             options.userId ? or(eq(sessions.userId, options.userId), isNull(sessions.userId)) : undefined,
         );

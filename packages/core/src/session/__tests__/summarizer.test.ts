@@ -186,6 +186,7 @@ describe.each(BACKENDS)("SessionSummarizer [$name]", (backend) => {
 
         it("ignores archived sessions", async () => {
             const archived = await createSession("archived one", [{ role: "user", content: "secret archived text" }]);
+            await new SessionSummarizer(makeGateway("secret archived text, in short").gateway, "m", getDb()).saveForSession(archived, CONVERSATION);
             await sessions.archive(archived);
             const current = await createSession("current");
             const ctx = await new SessionSummarizer(makeGateway().gateway, "m", getDb()).getEpisodicMemoryContext(current);

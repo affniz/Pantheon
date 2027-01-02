@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { eq, and, desc, count, like, lt, notLike } from "drizzle-orm";
 import type { ChatMessage, Session } from "@pantheon/shared";
 import { DbStore } from "../db/store.js";
+import { TraceCollector } from "../tracing/collector.js";
 
 /** How the id of an unsaved chat (`pantheon chat --no-save`) starts. */
 export const UNSAVED_PREFIX = "unsaved-";
@@ -208,8 +209,16 @@ export class SessionManager extends DbStore {
             .where(eq(sessions.id, sessionId));
     }
 
+    /**
+     * Delete a session and everything that quotes it. What it cost stays in the usage
+     * statistics, without the text of its prompts.
+     */
     async delete(sessionId: string): Promise<void> {
-        const { sessions } = this.t;
+        const { sessions, usageRecords, spans } = this.t;
+        // Neither goes with the session by itself: usage is kept, and traces have no foreign key
+        await this.db.update(usageRecords).set({ promptPreview: "" }).where(eq(usageRecords.sessionId, sessionId));
+        await TraceCollector.flush();
+        await this.db.delete(spans).where(eq(spans.sessionId, sessionId));
         await this.db.delete(sessions).where(eq(sessions.id, sessionId));
     }
 

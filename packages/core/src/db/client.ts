@@ -181,8 +181,26 @@ function migrateSqliteSync(sqlite: Database.Database): void {
     );
 }
 
+/**
+ * The database holds every conversation, so other accounts on the machine may not read it.
+ * A file the user put somewhere else may be shared on purpose: only a new one is restricted.
+ */
+function restrictAccess(file: string): void {
+    try {
+        if (!fs.existsSync(file)) fs.closeSync(fs.openSync(file, "a", 0o600)); // SQLite takes an empty file for a new database
+        else if (file === defaultSqlitePath()) {
+            for (const f of [file, `${file}-wal`, `${file}-shm`]) if (fs.existsSync(f)) fs.chmodSync(f, 0o600);
+        }
+    } catch {
+        // A file system without permissions, or a file of another user's: SQLite will say if it cannot use it
+    }
+}
+
 function openSqlite(target: Extract<DatabaseTarget, { dialect: "sqlite" }>): PantheonDatabase {
-    if (target.path !== ":memory:") fs.mkdirSync(path.dirname(target.path), { recursive: true });
+    if (target.path !== ":memory:") {
+        fs.mkdirSync(path.dirname(target.path), { recursive: true });
+        restrictAccess(target.path);
+    }
     const sqlite = new Database(target.path);
     if (target.path !== ":memory:") sqlite.pragma("journal_mode = WAL");
     // The server and CLI (`pantheon db …`, `doctor`) may have the file open at once;
